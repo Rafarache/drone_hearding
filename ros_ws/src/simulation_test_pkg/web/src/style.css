@@ -1338,8 +1338,15 @@ pre {
 }
 .batch-card-heading {
   display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
   align-items: center;
   justify-content: space-between;
+}
+.batch-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .batch-card-heading h2 {
   font-size: 19px;

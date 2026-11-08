@@ -11,7 +11,10 @@ pytestmark = pytest.mark.skipif(os.environ.get('SIM_TEST_RUN_REAL') != '1',
                                 reason='Set SIM_TEST_RUN_REAL=1 to start isolated Gazebo missions')
 
 
-def test_actual_launch_early_success_then_recorded_timeout(tmp_path):
+def test_actual_launch_early_success_then_recorded_timeout(tmp_path, monkeypatch):
+    # A nonempty but inaccessible host display must not disable cameras.
+    monkeypatch.setenv('DISPLAY', ':65530')
+    monkeypatch.setenv('XAUTHORITY', str(tmp_path / 'expired-desktop-cookie'))
     base = defaults().model_dump()
     early = dict(base, name='Smoke: early success', drones=[{'x': 0, 'y': 0}],
                  # Four meters from the goal: inside completion (5), outside
@@ -33,6 +36,9 @@ def test_actual_launch_early_success_then_recorded_timeout(tmp_path):
         assert [r['status'] for r in runs] == ['success', 'timed_out'], runs
         assert runs[0]['simulation_duration_s'] == 0
         assert runs[1]['simulation_duration_s'] == 20
+        launch_log = (store.run_dir(runs[1]['id']) / 'launch.log').read_text()
+        assert 'starting a virtual display' in launch_log
+        assert 'Rendering will be disabled' not in launch_log
         data = trajectory(store.run_dir(runs[1]['id']) / 'trajectory.sqlite3')
         assert len(data['frames']) >= 100
         assert data['detections'], 'YOLO must process images even without positive detections'

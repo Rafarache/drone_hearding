@@ -1,4 +1,84 @@
 import { test, expect } from "@playwright/test";
+
+test("batch deletion confirms scope and protects active simulations", async ({
+  page,
+  request,
+}) => {
+  const scenario = await (await request.get("/api/defaults")).json();
+  const batchId = "f".repeat(32);
+  let runs = ["a", "b", "c"].map((key, index) => ({
+    id: key.repeat(32),
+    batch_id: index < 2 ? batchId : "e".repeat(32),
+    batch_name: index < 2 ? "Batch to delete" : "Active batch",
+    created_at: new Date().toISOString(),
+    scenario,
+    status: ["success", "queued", "running"][index],
+    repetition: index + 1,
+    simulation_duration_s: 10,
+    real_duration_s: 12,
+    cancel_requested: false,
+    entities: [],
+  }));
+  const deleted: string[][] = [];
+  await page.route("**/api/batches", (route) =>
+    route.fulfill({
+      json: [batchId, "e".repeat(32)]
+        .map((id) => {
+          const members = runs.filter((run) => run.batch_id === id);
+          return {
+            id,
+            name: members[0]?.batch_name,
+            created: new Date().toISOString(),
+            status: id === batchId ? "queued" : "running",
+            runs: members,
+          };
+        })
+        .filter((batch) => batch.runs.length),
+    }),
+  );
+  await page.route("**/api/runs**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/runs") return route.fulfill({ json: runs });
+    if (path === "/api/runs/delete") {
+      const ids = route.request().postDataJSON().run_ids;
+      deleted.push(ids);
+      runs = runs.filter((run) => !ids.includes(run.id));
+      return route.fulfill({ json: { deleted: ids } });
+    }
+    if (path.endsWith("/trajectory"))
+      return route.fulfill({ json: { frames: [], detections: [] } });
+    if (path.endsWith("/search"))
+      return route.fulfill({ json: { available: false, drones: [] } });
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Batch queue" }).click();
+  const batch = page
+    .locator(".batch-card")
+    .filter({ hasText: "Batch to delete" });
+  const active = page
+    .locator(".batch-card")
+    .filter({ hasText: "Active batch" });
+  await expect(
+    active.getByRole("button", { name: "Delete simulations (1)" }),
+  ).toBeDisabled();
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain(
+      '2 experiments from batch "Batch to delete"',
+    );
+    await dialog.dismiss();
+  });
+  await batch.getByRole("button", { name: "Delete simulations (2)" }).click();
+  expect(deleted).toEqual([]);
+  await expect(batch).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await batch.getByRole("button", { name: "Delete simulations (2)" }).click();
+  await expect(batch).toHaveCount(0);
+  expect(deleted).toEqual([["a".repeat(32), "b".repeat(32)]]);
+  await expect(active).toBeVisible();
+  expect(runs.map((run) => run.id)).toEqual(["c".repeat(32)]);
+});
+
 test("search layer toggles and single/bulk experiment deletion", async ({
   page,
   request,

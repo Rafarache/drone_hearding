@@ -6,6 +6,7 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import sys
 import time
 import traceback
 
@@ -13,6 +14,30 @@ from .metrics import summarize
 from .processes import descendants, process_identity, terminate_launch
 from .storage import TrajectoryWriter, atomic_json, utcnow
 from .telemetry import Recording
+
+
+def display_available(environment, log):
+    """Check X11 access, including authentication, without risking the worker."""
+    if not environment.get('DISPLAY'):
+        return False
+    # Bound the Xlib connection attempt so an unresponsive server cannot hang us.
+    probe = '''import ctypes
+x11 = ctypes.CDLL('libX11.so.6')
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+display = x11.XOpenDisplay(None)
+if not display:
+    raise SystemExit(1)
+x11.XCloseDisplay(display)
+'''
+    try:
+        result = subprocess.run([sys.executable, '-c', probe], env=environment,
+                                stdout=log, stderr=subprocess.STDOUT, timeout=3,
+                                check=False)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def launch_arguments(run_dir):
@@ -118,7 +143,9 @@ def execute(run_dir):
                                              'gazebo_master_uri': environment['GAZEBO_MASTER_URI'],
                                              'started_at': started,
                                              'installed_input_sha256': {str(p): sha256(p) for p in inputs if p.is_file()}})
-        if not environment.get('DISPLAY'):
+        if not display_available(environment, log):
+            print(f'Display {environment.get("DISPLAY", "(unset)")} is unavailable; '
+                  'starting a virtual display for camera rendering.', file=log, flush=True)
             import shutil
             if not shutil.which('Xvfb'):
                 raise RuntimeError('Camera rendering needs DISPLAY or the Xvfb package')
@@ -132,8 +159,12 @@ def execute(run_dir):
                         if Path(f'/tmp/.X11-unix/X{number}').exists():
                             break
                         time.sleep(.05)
-                    if display.poll() is None and Path(f'/tmp/.X11-unix/X{number}').exists():
-                        environment['DISPLAY'] = f':{number}'
+                    virtual_environment = dict(environment, DISPLAY=f':{number}')
+                    # Desktop credentials do not belong to this private server.
+                    virtual_environment.pop('XAUTHORITY', None)
+                    if (display.poll() is None and
+                            display_available(virtual_environment, log)):
+                        environment = virtual_environment
                         lease['display'] = process_identity(display.pid)
                         break
                     if display.poll() is None:

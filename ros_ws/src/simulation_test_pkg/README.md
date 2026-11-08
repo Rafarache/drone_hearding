@@ -28,7 +28,9 @@ container together, preserving saved runs. It honors `SIM_TEST_CONTAINER`, or
 accepts `--container NAME`; `--timeout SECONDS` changes the default 45-second
 grace period for each shutdown step. Repeated stops are safe.
 Host X11 display authorization is mounted when available; otherwise cameras use
-the virtual display. Desktop viewer windows require an available host display.
+the virtual display. An inaccessible or expired host X11 session also falls back
+to a virtual display, so camera observations and autonomous flight still work.
+Desktop viewer windows require an available host display.
 The lower-level `./scripts/test_lab.sh` remains available for existing containers.
 The container must be able to install packages on first setup; subsequent starts
 reuse the installed dependencies. No cloud service or account is used.
@@ -291,6 +293,9 @@ Use the trash button on an experiment to delete it, or select several (including
 **Select all**) and choose **Delete selected**. The confirmation identifies the
 count and makes clear that trajectories, metrics, configurations and logs will
 be permanently removed. Saved scenarios and other experiments remain intact.
+On **Batch queue**, use **Delete simulations** on a batch to remove all its
+experiments together. The confirmation names the batch and experiment count.
+Deleting its last experiments also removes the batch from the queue.
 Running/finalizing tests must finish or be cancelled before deletion. Queued
 tests may be deleted and will not start.
 

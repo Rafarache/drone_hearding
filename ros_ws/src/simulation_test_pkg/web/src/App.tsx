@@ -1407,7 +1407,7 @@ export default function App() {
         .toLowerCase()
         .includes(search.toLowerCase()),
   );
-  const deleteExperiments = async (ids: string[]) => {
+  const deleteExperiments = async (ids: string[], batchName?: string) => {
     const selectedRuns = runs.filter((run) => ids.includes(run.id));
     if (
       selectedRuns.some((run) => ["starting", "running"].includes(run.status))
@@ -1418,7 +1418,7 @@ export default function App() {
     if (
       !ids.length ||
       !window.confirm(
-        `Permanently delete ${ids.length} experiment${ids.length === 1 ? "" : "s"} and all their recordings, configurations, metrics and logs? Saved scenarios will remain.`,
+        `Permanently delete ${ids.length} experiment${ids.length === 1 ? "" : "s"}${batchName ? ` from batch "${batchName}"` : ""} and all their recordings, configurations, metrics and logs? Saved scenarios will remain.`,
       )
     )
       return;
@@ -1902,24 +1902,44 @@ export default function App() {
                         of {batch.runs.length} finished
                       </p>
                     </div>
-                    {batch.status !== "finished" && (
+                    <div className="batch-card-actions">
                       <button
                         className="button danger"
-                        onClick={async () => {
-                          try {
-                            await api(`/batches/${batch.id}/cancel`, {
-                              method: "POST",
-                            });
-                            refresh();
-                          } catch (reason) {
-                            setError((reason as Error).message);
-                          }
-                        }}
+                        disabled={batch.status === "running"}
+                        title={
+                          batch.status === "running"
+                            ? "Cancel or finish running experiments before deleting this batch."
+                            : "Delete all simulations in this batch"
+                        }
+                        onClick={() =>
+                          deleteExperiments(
+                            batch.runs.map((run) => run.id),
+                            batch.name,
+                          )
+                        }
                       >
-                        <Square size={13} />
-                        Cancel batch
+                        <Trash2 size={13} />
+                        Delete simulations ({batch.runs.length})
                       </button>
-                    )}
+                      {batch.status !== "finished" && (
+                        <button
+                          className="button danger"
+                          onClick={async () => {
+                            try {
+                              await api(`/batches/${batch.id}/cancel`, {
+                                method: "POST",
+                              });
+                              refresh();
+                            } catch (reason) {
+                              setError((reason as Error).message);
+                            }
+                          }}
+                        >
+                          <Square size={13} />
+                          Cancel batch
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="batch-progress">
                     <div

@@ -11,11 +11,13 @@ pytestmark = pytest.mark.skipif(os.environ.get('SIM_TEST_RUN_REAL') != '1',
                                 reason='Set SIM_TEST_RUN_REAL=1 to start isolated Gazebo missions')
 
 
-def test_actual_launch_early_success_then_recorded_timeout(tmp_path, monkeypatch):
+@pytest.mark.parametrize('cow_behavior', ['original', 'local_interactions'])
+def test_actual_launch_early_success_then_recorded_timeout(tmp_path, monkeypatch, cow_behavior):
     # A nonempty but inaccessible host display must not disable cameras.
     monkeypatch.setenv('DISPLAY', ':65530')
     monkeypatch.setenv('XAUTHORITY', str(tmp_path / 'expired-desktop-cookie'))
     base = defaults().model_dump()
+    base['cow_behavior'] = cow_behavior
     early = dict(base, name='Smoke: early success', drones=[{'x': 0, 'y': 0}],
                  # Four meters from the goal: inside completion (5), outside
                  # the normal no-push goal (3).

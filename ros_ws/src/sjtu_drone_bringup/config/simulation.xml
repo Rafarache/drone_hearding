@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <simulation>
-  <runtime
+  <runtime cow_behavior="local_interactions"
     world_package="sjtu_drone_description"
     world_path="worlds/farm_no_animals.world"
     use_gui="true"

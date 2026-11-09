@@ -1,5 +1,5 @@
 """Shared website and CLI experiment contracts."""
-from typing import Annotated
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Number = Annotated[float, Field(allow_inf_nan=False)]
@@ -74,6 +74,7 @@ class DeleteRuns(Model):
 
 
 class Scenario(Model):
+    cow_behavior: Literal['original', 'local_interactions'] = 'original'
     name: str = Field(min_length=1, max_length=100)
     description: str = Field(default='', max_length=2000)
     map: MapSettings = Field(default_factory=MapSettings)

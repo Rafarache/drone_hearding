@@ -56,7 +56,7 @@ struct GridConfig
   int control_period_ms{0};
   double free_cell_potential{0.0};
   double boundary_potential{0.0};
-  int peer_drone_obstacle_radius_cells{1};
+  int peer_drone_obstacle_radius_cells{3};
   double peer_drone_repulsion_potential{1.0};
   cv::Point2f goal_position{0.0f, 0.0f};
   double goal_radius{0.0};

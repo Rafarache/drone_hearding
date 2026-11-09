@@ -98,6 +98,7 @@ def _load_simulation_config(source_path):
     cows_element = _required_element(root, 'cows', source_path)
 
     config = {
+        'cow_behavior': runtime.get('cow_behavior', 'original'),
         'source_path': source_path,
         'world_package': _required_text(
             runtime, 'world_package', source_path
@@ -151,6 +152,8 @@ def _load_simulation_config(source_path):
         ),
     }
 
+    if config['cow_behavior'] not in {'original', 'local_interactions'}:
+        raise ValueError('Unknown cow_behavior in simulation XML')
     if not (math.isfinite(config['search_observation_period_s']) and
             config['search_observation_period_s'] > 0 and
             config['final_goal_reached_radius'] > 0 and
@@ -228,7 +231,8 @@ def _launch_setup(context):
     live_visualizations = LaunchConfiguration('live_visualizations').perform(context).lower() == 'true'
     overrides = {name: LaunchConfiguration(name).perform(context) for name in (
         'cow_config_file', 'drone_control_config_file', 'grid_config_file',
-        'yolo_config_file', 'vehicle_config_file')}
+        'yolo_config_file', 'vehicle_config_file', 'local_config_file')}
+    behavior = LaunchConfiguration('cow_behavior').perform(context) or config['cow_behavior']
 
     bringup_share = get_package_share_directory('sjtu_drone_bringup')
     gazebo_share = get_package_share_directory('gazebo_ros')
@@ -350,9 +354,10 @@ def _launch_setup(context):
     actions.append(
         Node(
             package='cow_pkg',
-            executable='repeller',
+            executable='local_repeller' if behavior == 'local_interactions' else 'repeller',
             name='cow_pkg',
-            parameters=[shared_parameters],
+            parameters=[shared_parameters, *([{'local_config_file': overrides['local_config_file'],
+                                               'use_sim_time': True}] if behavior == 'local_interactions' else [])],
             output='screen',
         )
     )
@@ -452,7 +457,7 @@ def _launch_setup(context):
             command = event.action.process_details.get('cmd', [])
             programs = {os.path.basename(str(part)) for part in command}
             spawners = {'spawn_entity.py', 'spawn_drone_script'}
-            critical = {'gzserver', 'yolo_subscriber', 'repeller', 'grid_visualizer_node',
+            critical = {'gzserver', 'yolo_subscriber', 'repeller', 'local_repeller', 'grid_visualizer_node',
                         'drone_position_control', 'simulation_completion_monitor'}
             if programs & critical or (event.returncode != 0 and programs & spawners):
                 reason = f'Critical simulation process exited ({event.returncode}): {command}'
@@ -475,13 +480,15 @@ def generate_launch_description():
                 default_value=default_config,
                 description='Path to the authoritative simulation XML file',
             ),
+            DeclareLaunchArgument('cow_behavior', default_value='',
+                                  choices=['', 'original', 'local_interactions']),
             DeclareLaunchArgument('unattended', default_value='false',
                                   choices=['true', 'false']),
             DeclareLaunchArgument('live_visualizations', default_value='false',
                                   choices=['true', 'false']),
             *[DeclareLaunchArgument(name, default_value='') for name in (
                 'cow_config_file', 'drone_control_config_file', 'grid_config_file',
-                'yolo_config_file', 'vehicle_config_file')],
+                'yolo_config_file', 'vehicle_config_file', 'local_config_file')],
             OpaqueFunction(function=_launch_setup),
         ]
     )

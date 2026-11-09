@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<!-- Engineering defaults, not measured cattle constants. See ../README.md. -->
+<local_behavior drone_radius="6" drone_inner="2" drone_force="1.2"
+  attraction_start="4" attraction_peak="8" attraction_cutoff="18.5" attraction_force="0.25"
+  following_radius="6" following_gain="0.3" social_cap="0.3"
+  body_length="2" body_width="0.8" clearance="0.15" hard_clearance="0.03" separation_force="0.6"
+  acceleration="0.5" braking="0.5" steering_force="0.1" />

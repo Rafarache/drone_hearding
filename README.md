@@ -87,6 +87,9 @@ ros2 param set /simple_drone0/grid0 show_coverage_map false
 ros2 param set /simple_drone0/grid0 show_coverage_map true
 ```
 
+See [cow movement models and literature](ros_ws/src/cow_pkg/README.md) for selectable
+Original and Improved local interactions behavior.
+
 ## Cow spacing and steering
 
 `cow_pkg/config/cow_config.xml` sets the cow-to-cow repulsion range through
@@ -120,13 +123,15 @@ motion for every herd layout.
 
 ## Drone spacing
 
-Each fellow drone creates a circular obstacle with a **one-cell radius** (0.5 m
+Each fellow drone creates a circular obstacle with a **three-cell radius** (1.5 m
 at the default 0.5 m resolution), rebuilt from its latest global pose on every
 local update. These fixed cells use potential **1.0**, matching cow and map
 boundaries. All potential cells remain in **[0, 1]**, including intermediate
 relaxation updates. Global search planning
 uses the same exclusion radius, and local navigation and recovery avoid the
 inflated cells. A drone already inside an exclusion holds until the area clears.
+This is a navigation exclusion around the peer's center; it does not enlarge the
+Gazebo collision mesh or guarantee an exact physical separation under latency.
 
 Tune `peer_drone_obstacle_radius_cells` in
 `grid_visualizer_pkg/config/grid_config.xml`; rebuild the package and restart

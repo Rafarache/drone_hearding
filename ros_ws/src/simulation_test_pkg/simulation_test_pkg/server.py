@@ -205,7 +205,8 @@ def create_app(data_dir='/ros2_ws/test_results', web_dir=None, manage_worker=Tru
         previous = get_run(run_id)
         # Reuse original frozen templates, not today's installed defaults.
         from .configuration import snapshot, FILES
-        sources = {name: store.run_dir(run_id) / 'config' / name for name in FILES}
+        sources = {name: store.run_dir(run_id) / 'config' / name for name in FILES
+                   if name != 'local_behavior.xml' or (store.run_dir(run_id) / 'config' / name).exists()}
         original_world = store.run_dir(run_id) / 'config' / 'world.original.world'
         if not original_world.exists():
             original_world = store.run_dir(run_id) / 'config' / 'world.world'

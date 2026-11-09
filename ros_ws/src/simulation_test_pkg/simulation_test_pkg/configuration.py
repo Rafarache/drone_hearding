@@ -8,7 +8,8 @@ import xml.etree.ElementTree as ET
 from .models import Scenario
 from .storage import atomic_json
 
-FILES = {'simulation.xml': ('sjtu_drone_bringup', 'simulation.xml'),
+FILES = {'local_behavior.xml': ('cow_pkg', 'local_behavior.xml'),
+         'simulation.xml': ('sjtu_drone_bringup', 'simulation.xml'),
          'cow_config.xml': ('cow_pkg', 'cow_config.xml'),
          'drone_control_config.xml': ('sjtu_drone_control', 'drone_control_config.xml'),
          'grid_config.xml': ('grid_visualizer_pkg', 'grid_config.xml'),
@@ -36,6 +37,7 @@ def defaults(sources=None):
     goal = simulation.find('herding').attrib
     grid = ET.parse(sources['grid_config.xml']).getroot()
     return Scenario(name='Default field',
+                    cow_behavior=simulation.find('runtime').get('cow_behavior', 'original'),
                     map={k: float(field[k]) for k in ('center_x', 'center_y', 'width_m', 'height_m')},
                     goal={'x': float(goal['goal_x']), 'y': float(goal['goal_y']),
                           'radius_m': float(goal.get('goal_radius_m', goal['final_goal_reached_radius_m'])),
@@ -65,12 +67,17 @@ def snapshot(run_dir, scenario, sources=None, resolve_world=None):
     run_dir = Path(run_dir)
     target = run_dir / 'config'
     target.mkdir(parents=True)
-    for name, source in sources.items():
-        shutil.copyfile(source, target / name)
     scenario = Scenario.model_validate(scenario).model_dump()
-    trees = {name: ET.parse(target / name) for name in FILES if name.endswith('.xml')}
+    for name, source in sources.items():
+        if name == 'local_behavior.xml' and scenario['cow_behavior'] == 'original':
+            continue
+        shutil.copyfile(source, target / name)
+    if scenario['cow_behavior'] == 'local_interactions' and not (target / 'local_behavior.xml').is_file():
+        raise ValueError('Improved cow behavior requires its frozen local_behavior.xml')
+    trees = {name: ET.parse(target / name) for name in FILES if name.endswith('.xml') and (target / name).exists()}
     root = trees['simulation.xml'].getroot()
     runtime = root.find('runtime')
+    runtime.set('cow_behavior', scenario['cow_behavior'])
     world = resolve_world(runtime.get('world_package'), runtime.get('world_path'))
     shutil.copyfile(world, target / 'world.original.world')
     # Gazebo-saved worlds can contain an archival <state> with a large sim_time

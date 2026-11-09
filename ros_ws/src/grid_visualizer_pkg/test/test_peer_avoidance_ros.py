@@ -23,7 +23,8 @@ def pose(x, y):
     return result
 
 
-def test_circular_one_cell_peer_obstacle_moves_with_peer(tmp_path):
+@pytest.mark.parametrize('radius_cells', [1, 3])
+def test_circular_peer_obstacle_moves_with_peer(tmp_path, radius_cells):
     rclpy.init()
     driver = Node('peer_obstacle_driver')
     executor = SingleThreadedExecutor()
@@ -32,13 +33,19 @@ def test_circular_one_cell_peer_obstacle_moves_with_peer(tmp_path):
                      'lib/grid_visualizer_pkg/grid_visualizer_node')
     log_path = tmp_path / 'peer_obstacle.log'
     output = log_path.open('w')
+    config = ET.parse(str(Path(get_package_share_directory('grid_visualizer_pkg')) /
+                          'config/grid_config.xml'))
+    config.getroot().find('peer_drone_obstacle_radius_cells').text = str(radius_cells)
+    config_path = tmp_path / 'grid.xml'
+    config.write(config_path, encoding='utf-8', xml_declaration=True)
+    radius = radius_cells * .5
     parameters = dict(drone_index=0, total_drones=2, global_map_center_x=0.0,
                       global_map_center_y=0.0, global_map_width=40.0,
                       global_map_height=40.0, drone_namespace_prefix='/peer_test_drone',
                       cow_positions_topic='/peer_test_cows', cow_exclusion_radius=2.0,
                       push_point_margin=2.0, goal_x=-15.0, goal_y=0.0,
                       show_vector_grid=False, show_occupancy_grid=False,
-                      show_coverage_map=False)
+                      show_coverage_map=False, config_file=str(config_path))
     args = [executable, '--ros-args', '-r', '__node:=peer_obstacle_test_grid']
     for key, value in parameters.items():
         args.extend(['-p', f'{key}:={str(value).lower() if isinstance(value, bool) else value}'])
@@ -80,14 +87,15 @@ def test_circular_one_cell_peer_obstacle_moves_with_peer(tmp_path):
         publish_for((5, 0), 1.5)
         assert any(math.hypot(p.position.x, p.position.y) > .1
                    for p in settled_commands((5, 0))), log_path.read_text()
-        # A one-cell radius is 0.5 m: 0.9 m separation must allow navigation.
+        # The same navigation rules apply to the original and enlarged radius.
         assert any(math.hypot(p.position.x, p.position.y) > .1
-                   for p in settled_commands((.9, 0))), log_path.read_text()
-        # The peer's 0.5 m inflated circle covers our current grid cell.
+                   for p in settled_commands((radius+.4, 0))), log_path.read_text()
+        # The peer's inflated circle covers our current grid cell.
         assert all(math.hypot(p.position.x, p.position.y) < 1e-6
-                   for p in settled_commands((.4, 0))), log_path.read_text()
+                   for p in settled_commands((radius-.1, 0))), log_path.read_text()
         # Outside the circular radius at a diagonal: do not use a square mask.
-        diagonal = settled_commands((.45, .45))
+        diagonal_peer = radius/math.sqrt(2)+.1
+        diagonal = settled_commands((diagonal_peer, diagonal_peer))
         assert any(math.hypot(p.position.x, p.position.y) > .1 for p in diagonal), log_path.read_text()
         for command in diagonal:
             for step in range(101):
@@ -95,7 +103,7 @@ def test_circular_one_cell_peer_obstacle_moves_with_peer(tmp_path):
                 # Match the centers of the moving grid's 0.5 m cells.
                 cx = (math.floor(x / .5) + .5) * .5
                 cy = (math.ceil(y / .5) - .5) * .5
-                assert math.hypot(cx - .45, cy - .45) > .5
+                assert math.hypot(cx - diagonal_peer, cy - diagonal_peer) > radius
         # A moving peer must remove its old exclusion on the next grid update.
         assert any(math.hypot(p.position.x, p.position.y) > .1
                    for p in settled_commands((5, 0))), log_path.read_text()

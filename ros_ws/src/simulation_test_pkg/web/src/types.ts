@@ -53,7 +53,10 @@ export type LiveState = {
   display?: string;
   virtual_display?: boolean;
 };
+export const cowBehaviorLabel = (value?: string) =>
+  value === "local_interactions" ? "Improved local interactions" : "Original";
 export type Scenario = {
+  cow_behavior?: "original" | "local_interactions";
   name: string;
   description: string;
   map: {
@@ -188,6 +191,7 @@ export const completionRadius = (goal: Scenario["goal"]) =>
 export const extendedRadius = (goal: Scenario["goal"]) =>
   goal.extended_radius_m ?? Math.max(5, goal.radius_m + 0.5);
 export const scenarioOnly = (s: Scenario): Scenario => ({
+  cow_behavior: s.cow_behavior ?? "original",
   name: s.name,
   description: s.description,
   map: { ...s.map },

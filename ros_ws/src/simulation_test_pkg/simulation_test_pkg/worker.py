@@ -42,8 +42,10 @@ x11.XCloseDisplay(display)
 
 def launch_arguments(run_dir):
     config = Path(run_dir) / 'config'
+    local = config / 'local_behavior.xml'
     return ['ros2', 'launch', 'sjtu_drone_bringup', 'bringup.launch.py', 'unattended:=true', 'live_visualizations:=true',
             f'simulation_config_file:={config / "simulation.xml"}',
+            *([f'local_config_file:={local}'] if local.exists() else []),
             *[f'{argument}:={config / filename}' for argument, filename in (
                 ('cow_config_file', 'cow_config.xml'), ('drone_control_config_file', 'drone_control_config.xml'),
                 ('grid_config_file', 'grid_config.xml'), ('yolo_config_file', 'yolo_config.xml'),
@@ -126,7 +128,7 @@ def execute(run_dir):
         from ament_index_python.packages import get_package_prefix, get_package_share_directory
         import importlib.util
         inputs = []
-        for module in ('cow_pkg.repeller_node', 'cow_pkg.motion', 'sjtu_drone_control.drone_position_control',
+        for module in ('cow_pkg.repeller_node', 'cow_pkg.motion', 'cow_pkg.local_behavior', 'cow_pkg.local_repeller_node', 'sjtu_drone_control.drone_position_control',
                        'yolo_pkg.yolo_subscriber', 'yolo_pkg.cow_tracker', 'yolo_pkg.cow_tracker_with_kalman_filter'):
             spec = importlib.util.find_spec(module)
             if spec and spec.origin:

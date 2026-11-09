@@ -38,6 +38,7 @@ import {
   SavedScenario,
   Scenario,
   scenarioOnly,
+  cowBehaviorLabel,
   Summary,
   terminal,
   Trajectory,
@@ -687,7 +688,8 @@ function Replay({
               </span>
               <span>
                 <TrendingUp size={14} />
-                Cow cap {run.scenario.speeds.cow_linear_mps} m/s · Drone cap{" "}
+                {cowBehaviorLabel(run.scenario.cow_behavior)} · Cow cap{" "}
+                {run.scenario.speeds.cow_linear_mps} m/s · Drone cap{" "}
                 {run.scenario.speeds.drone_linear_mps} m/s
               </span>
             </div>
@@ -930,6 +932,28 @@ function ScenarioEditor({
                 }
               />
             </label>
+            <label className="input-label">
+              Cow movement behavior
+              <select
+                value={draft.cow_behavior ?? "original"}
+                onChange={(event) =>
+                  setDraft({
+                    ...draft,
+                    cow_behavior: event.target
+                      .value as Scenario["cow_behavior"],
+                  })
+                }
+              >
+                <option value="original">Original</option>
+                <option value="local_interactions">
+                  Improved local interactions
+                </option>
+              </select>
+            </label>
+            <p className="hint">
+              Improved interactions add gentle following and brake when another
+              cow blocks movement.
+            </p>
             <label className="input-label">
               Notes
               <textarea
@@ -1288,6 +1312,10 @@ function Compare({ runs, onClose }: { runs: Run[]; onClose: () => void }) {
           <tbody>
             {[
               ["Status", (run: Run) => statusText(run.status)],
+              [
+                "Cow behavior",
+                (run: Run) => cowBehaviorLabel(run.scenario.cow_behavior),
+              ],
               [
                 "Simulation time",
                 (run: Run) => clock(run.simulation_duration_s),
@@ -1821,6 +1849,7 @@ export default function App() {
                       `${scenario.drones.length} drones · ${scenario.cows.length} cows · ${scenario.map.width_m} × ${scenario.map.height_m} m field`}
                   </p>
                   <div className="scenario-chips">
+                    <span>{cowBehaviorLabel(scenario.cow_behavior)}</span>
                     <span>Cows {scenario.speeds.cow_linear_mps} m/s</span>
                     <span>Drones {scenario.speeds.drone_linear_mps} m/s</span>
                     <span>{clock(scenario.duration_s)} limit</span>

@@ -4,8 +4,8 @@
   <cell_size_m>0.5</cell_size_m>
   <free_cell_potential>0.5</free_cell_potential>
   <boundary_potential>1.0</boundary_potential>
-  <!-- Circular peer exclusion: 1 cell = 0.5 m at the default resolution. -->
-  <peer_drone_obstacle_radius_cells>1</peer_drone_obstacle_radius_cells>
+  <!-- Circular peer exclusion: 3 cells = 1.5 m center-to-center separation. -->
+  <peer_drone_obstacle_radius_cells>3</peer_drone_obstacle_radius_cells>
   <!-- Use the same normalized potential as cow and map boundaries. -->
   <peer_drone_repulsion_potential>1.0</peer_drone_repulsion_potential>
 

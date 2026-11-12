@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Number = Annotated[float, Field(allow_inf_nan=False)]
 Positive = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+NonNegative = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
 class Model(BaseModel):
@@ -59,6 +60,14 @@ class Speeds(Model):
     drone_angular_radps: Positive = 1
 
 
+class CowForces(Model):
+    drone_force: NonNegative = 3.6
+    attraction_force: NonNegative = .25
+    separation_force: NonNegative = .6
+    following_gain: NonNegative = .3
+    social_cap: NonNegative = .3
+
+
 class Visualizations(Model):
     gazebo: bool = False
     rviz: bool = False
@@ -82,6 +91,7 @@ class Scenario(Model):
     drones: list[Point] = Field(min_length=1, max_length=16)
     cows: list[CowStart] = Field(min_length=1, max_length=100)
     speeds: Speeds = Field(default_factory=Speeds)
+    cow_forces: CowForces | None = None
     visualization: Visualizations = Field(default_factory=Visualizations)
     duration_s: Annotated[float, Field(gt=0, le=1200, allow_inf_nan=False)] = 1200
 

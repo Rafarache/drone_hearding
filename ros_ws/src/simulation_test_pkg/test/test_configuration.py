@@ -161,8 +161,11 @@ def test_snapshot_preserves_explicit_goal_search_settings(tmp_path):
         shutil.copyfile(source, templates / name)
     grid_file = templates / 'grid_config.xml'
     tree = ET.parse(grid_file)
-    tree.getroot().find('search_goal_weight').text = '0'
-    tree.getroot().find('search_goal_cap_cells').text = '7'
+    for name, value in (('search_goal_weight', '0'), ('search_goal_cap_cells', '7')):
+        element = tree.getroot().find(name)
+        if element is None:
+            element = ET.SubElement(tree.getroot(), name)
+        element.text = value
     tree.write(grid_file)
     current = {name: templates / name for name in current}
     manifest = snapshot(tmp_path / 'run', defaults(current), current,

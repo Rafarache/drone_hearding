@@ -204,13 +204,15 @@ def create_app(data_dir='/ros2_ws/test_results', web_dir=None, manage_worker=Tru
     def rerun(run_id: str):
         previous = get_run(run_id)
         # Reuse original frozen templates, not today's installed defaults.
-        from .configuration import snapshot, FILES
+        from .configuration import cow_force_defaults, snapshot, FILES
         sources = {name: store.run_dir(run_id) / 'config' / name for name in FILES
                    if name != 'local_behavior.xml' or (store.run_dir(run_id) / 'config' / name).exists()}
         original_world = store.run_dir(run_id) / 'config' / 'world.original.world'
         if not original_world.exists():
             original_world = store.run_dir(run_id) / 'config' / 'world.world'
         scenario = copy.deepcopy(previous['scenario'])
+        if scenario.get('cow_behavior') == 'local_interactions':
+            scenario['cow_forces'] = cow_force_defaults(sources['local_behavior.xml']).model_dump()
         # Older recordings had one shared radius; recover the frozen quiet
         # radius too, rather than replacing it with today's scenario default.
         herding = ET.parse(sources['simulation.xml']).getroot().find('herding')

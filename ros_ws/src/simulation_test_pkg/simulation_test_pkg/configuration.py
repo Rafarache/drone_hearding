@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
-from .models import Scenario
+from .models import CowForces, Scenario
 from .storage import atomic_json
 
 FILES = {'local_behavior.xml': ('cow_pkg', 'local_behavior.xml'),
@@ -28,6 +28,11 @@ def config_sources():
             for name, (package, filename) in FILES.items()}
 
 
+def cow_force_defaults(source=None):
+    attributes = ET.parse(source).getroot().attrib if source is not None else {}
+    return CowForces(**{name: attributes[name] for name in CowForces.model_fields if name in attributes})
+
+
 def defaults(sources=None):
     sources = sources or config_sources()
     simulation = ET.parse(sources['simulation.xml']).getroot()
@@ -38,6 +43,7 @@ def defaults(sources=None):
     grid = ET.parse(sources['grid_config.xml']).getroot()
     return Scenario(name='Default field',
                     cow_behavior=simulation.find('runtime').get('cow_behavior', 'original'),
+                    cow_forces=cow_force_defaults(sources.get('local_behavior.xml')),
                     map={k: float(field[k]) for k in ('center_x', 'center_y', 'width_m', 'height_m')},
                     goal={'x': float(goal['goal_x']), 'y': float(goal['goal_y']),
                           'radius_m': float(goal.get('goal_radius_m', goal['final_goal_reached_radius_m'])),
@@ -75,6 +81,11 @@ def snapshot(run_dir, scenario, sources=None, resolve_world=None):
     if scenario['cow_behavior'] == 'local_interactions' and not (target / 'local_behavior.xml').is_file():
         raise ValueError('Improved cow behavior requires its frozen local_behavior.xml')
     trees = {name: ET.parse(target / name) for name in FILES if name.endswith('.xml') and (target / name).exists()}
+    if scenario['cow_behavior'] == 'local_interactions':
+        if scenario['cow_forces'] is None:
+            scenario['cow_forces'] = cow_force_defaults(target / 'local_behavior.xml').model_dump()
+        for name, value in scenario['cow_forces'].items():
+            trees['local_behavior.xml'].getroot().set(name, str(value))
     root = trees['simulation.xml'].getroot()
     runtime = root.find('runtime')
     runtime.set('cow_behavior', scenario['cow_behavior'])

@@ -31,7 +31,7 @@ def submit_batch(store, spec, snapshotter=snapshot):
                 created.append(directory)
                 manifest = snapshotter(directory, scenario)
                 prepared.append((run_id, item.scenario_id,
-                                 {'scenario': scenario.model_dump(), 'entities': manifest['entities'],
+                                 {'scenario': manifest.get('scenario', scenario.model_dump()), 'entities': manifest['entities'],
                                   'repetition': repetition + 1, 'scenario_id': item.scenario_id}))
         return store.enqueue(spec.name, prepared)
     except BaseException:

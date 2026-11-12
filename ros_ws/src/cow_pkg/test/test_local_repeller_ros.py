@@ -29,7 +29,7 @@ def test_local_ros_pressure_wait_resume_and_stop():
         result.position.x = float(x)
         result.orientation.w = 1.
         return result
-    def pump(other, duration=1.2):
+    def pump(other, duration=1.6):
         deadline = time.monotonic()+duration
         while time.monotonic() < deadline:
             models.publish(ModelStates(name=['local_cow1', 'local_cow0'],
@@ -38,11 +38,11 @@ def test_local_ros_pressure_wait_resume_and_stop():
             executor.spin_once(timeout_sec=.01)
     try:
         pump(30)
-        assert received and abs(received[-1].linear.x-.3) < .001
+        assert received and abs(received[-1].linear.x-.5) < .001
         pump(2.03)
         assert received[-1].linear.x < .001
         pump(30)
-        assert received[-1].linear.x > .29
+        assert received[-1].linear.x > .49
         stopper.publish(Empty())
         pump(30, .6)
         assert repeller.stopped and received[-1] == Twist()

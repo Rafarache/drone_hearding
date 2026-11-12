@@ -10,7 +10,7 @@ from .motion import normalize_angle
 class LocalConfig:
     drone_radius: float = 6.0
     drone_inner: float = 2.0
-    drone_force: float = 1.2
+    drone_force: float = 3.6
     attraction_start: float = 4.0
     attraction_peak: float = 8.0
     attraction_cutoff: float = 18.5
@@ -36,8 +36,10 @@ def load_local_config(path):
     if set(root.attrib) - names:
         raise ValueError('Unknown local behavior setting')
     config = LocalConfig(**{k: float(v) for k, v in root.attrib.items()})
-    if any(not math.isfinite(v) or v <= 0 for v in vars(config).values()):
-        raise ValueError('Local behavior settings must be finite and positive')
+    strengths = {'drone_force', 'attraction_force', 'separation_force', 'following_gain', 'social_cap'}
+    if any(not math.isfinite(v) or v < 0 or (v == 0 and name not in strengths)
+           for name, v in vars(config).items()):
+        raise ValueError('Local behavior settings must be finite; strengths must be nonnegative and other settings positive')
     if not (config.drone_inner < config.drone_radius and
             config.attraction_start < config.attraction_peak < config.attraction_cutoff and
             config.hard_clearance < config.clearance):

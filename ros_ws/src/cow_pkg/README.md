@@ -5,6 +5,31 @@ editor. New scenarios start with Improved; saved scenarios and recordings withou
 a selection use Original. The choice is saved with every queued experiment and
 retained by reruns. Speed limits apply to both controllers.
 
+With **Improved local interactions** selected, the scenario editor's
+**Interaction forces** section exposes drone push, cow attraction, cow separation,
+cow following, and the combined attraction/following cap. Values are relative
+strengths; zero disables the corresponding interaction. Speed limits and body
+clearance remain independent. Save a scenario and start a new run to apply
+changes; no rebuild is needed for these scenario settings.
+
+The API and batch JSON accept the same values under `cow_forces`:
+
+```json
+"cow_forces": {
+  "drone_force": 3.6,
+  "attraction_force": 0.25,
+  "separation_force": 0.6,
+  "following_gain": 0.3,
+  "social_cap": 0.3
+}
+```
+
+Each run saves its effective strengths and frozen configuration. Reruns use the
+original frozen strengths, including older recordings without `cow_forces`.
+Older saved scenarios without explicit strengths use the installed defaults
+when starting a new run or being edited. These controls apply to Improved;
+Original retains its existing interaction model.
+
 For native ROS launches:
 
 ```bash
@@ -39,7 +64,7 @@ physics blockage rather than treating the TurtleBot's small base as the cow body
 
 | Part of code | Calculation and initial defaults | Evidence |
 |---|---|---|
-| `commands`: drone pressure | `1.2*S((6-d)/4)` away from each drone, with `S(x)=3x²-2x³` clamped to [0,1]. Sum and cap at 1.2. | D1, D2: qualitative response; curve and values are engineering choices. |
+| `commands`: drone pressure | `3.6*S((6-d)/4)` away from each drone, with `S(x)=3x²-2x³` clamped to [0,1]. Sum and cap at 3.6. | D1, D2: qualitative response; curve and values are engineering choices. |
 | `commands`: attraction | Zero through 4 m; smoothstep rise to 8 m and fall to zero at 18.5 m. Average active vectors; maximum 0.25. | C1: social association; distances/curve are engineering choices. |
 | `commands`: following | Mean measured velocity of moving neighbors within 6 m, divided by speed cap and multiplied by 0.3. Ignore speeds below 0.02 m/s. | C2: coordinated movement; this equation is an approximation. |
 | `commands`: short-range separation | Below the preferred 0.15 m body gap, apply `0.6*S((0.15-gap)/0.15)` along the separating normal, away from the neighbor. Cap the sum at 0.6; zero outside this zone. | M1: local avoidance priority; coefficient and curve are engineering choices. |
@@ -52,10 +77,11 @@ after acceleration settles (default speed cap 0.5 m/s):
 
 | Drone distance | Pressure | Walking command |
 |---|---:|---:|
-| 2 m | 1.2 | 0.5 m/s |
-| 3 m | 1.0125 | 0.5 m/s |
-| 4 m | 0.6 | 0.3 m/s |
-| 5 m | 0.1875 | 0.09375 m/s |
+| 2 m | 3.6 | 0.5 m/s |
+| 3 m | 3.0375 | 0.5 m/s |
+| 4 m | 1.8 | 0.5 m/s |
+| 5 m | 0.5625 | 0.28125 m/s |
+| 5.5 m | 0.1546875 | 0.07734375 m/s |
 | 6 m | 0 | 0 |
 
 An additional per-update closing-speed bound reserves half the remaining hard

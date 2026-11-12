@@ -55,8 +55,30 @@ export type LiveState = {
 };
 export const cowBehaviorLabel = (value?: string) =>
   value === "local_interactions" ? "Improved local interactions" : "Original";
+export type CowForces = {
+  drone_force: number;
+  attraction_force: number;
+  separation_force: number;
+  following_gain: number;
+  social_cap: number;
+};
+export const defaultCowForces: CowForces = {
+  drone_force: 3.6,
+  attraction_force: 0.25,
+  separation_force: 0.6,
+  following_gain: 0.3,
+  social_cap: 0.3,
+};
+export const cowForceLabels: Record<keyof CowForces, string> = {
+  drone_force: "Drone push strength",
+  attraction_force: "Cow attraction strength",
+  separation_force: "Cow separation strength",
+  following_gain: "Cow following strength",
+  social_cap: "Cow attraction / following cap",
+};
 export type Scenario = {
   cow_behavior?: "original" | "local_interactions";
+  cow_forces?: CowForces | null;
   name: string;
   description: string;
   map: {
@@ -192,6 +214,7 @@ export const extendedRadius = (goal: Scenario["goal"]) =>
   goal.extended_radius_m ?? Math.max(5, goal.radius_m + 0.5);
 export const scenarioOnly = (s: Scenario): Scenario => ({
   cow_behavior: s.cow_behavior ?? "original",
+  cow_forces: s.cow_forces ? { ...s.cow_forces } : null,
   name: s.name,
   description: s.description,
   map: { ...s.map },

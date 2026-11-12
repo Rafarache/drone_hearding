@@ -32,7 +32,7 @@ def test_drone_pressure_restores_walking_and_acceleration_is_bounded():
         result = step(state, [(-4, 0)], previous)
         assert abs(result['cow'][0]-previous.get('cow', (0, 0))[0]) <= .10000001
         previous = result
-    assert result['cow'] == pytest.approx((.3, 0))
+    assert result['cow'] == pytest.approx((.5, 0))
     assert step(state, [(-6, 0)])['cow'] == (0, 0)
     assert step(state, [(-100, 0)])['cow'] == (0, 0)
 
@@ -103,7 +103,7 @@ def test_config_loads_production_and_rejects_unknown_or_invalid_values(tmp_path)
     path = Path(__file__).parents[1]/'config/local_behavior.xml'
     assert load_local_config(path) == CONFIG
     for attributes in ('drone_radius="nan"', 'drone_radius="1"', 'unknown="1"',
-                       'hard_clearance="0.2"', 'separation_force="0"'):
+                       'hard_clearance="0.2"', 'separation_force="-0.1"'):
         target = tmp_path/'bad.xml'
         target.write_text(f'<local_behavior {attributes} />')
         with pytest.raises(ValueError):
@@ -143,8 +143,15 @@ def test_recorded_three_cow_stall_can_yield_without_contact():
                     gap = rectangle_gap(a, b, (math.cos(a.yaw), math.sin(a.yaw)),
                                         (math.cos(b.yaw), math.sin(b.yaw)), CONFIG)[0]
                     assert gap > 0
-    assert states['cow2'].x < initial['cow2'].x-.3
-    assert states['cow1'].x < initial['cow1'].x-.3
+    # Yielding can initially move sideways; measure progress along the drone
+    # pressure direction rather than requiring an arbitrary x displacement.
+    drone_x = sum(x for x, _ in drones)/len(drones)
+    drone_y = sum(y for _, y in drones)/len(drones)
+    for name, state in states.items():
+        original = initial[name]
+        fx, fy = original.x-drone_x, original.y-drone_y
+        progress = ((state.x-original.x)*fx+(state.y-original.y)*fy)/math.hypot(fx, fy)
+        assert progress > .3
 
 
 def test_backward_steps_do_not_back_into_a_cow_behind():
@@ -237,3 +244,15 @@ def test_yielding_respects_scenario_speed_cap():
     result = commands(states, [], slow, CONFIG, {}, .2)
     assert any(abs(v) > 0 for v, _ in result.values())
     assert all(abs(v) <= slow.linear_velocity_mps for v, _ in result.values())
+
+
+def test_zero_strengths_disable_interactions_without_disabling_clearance_validation(tmp_path):
+    path = tmp_path / 'disabled.xml'
+    path.write_text('<local_behavior drone_force="0" attraction_force="0" '
+                    'separation_force="0" following_gain="0" social_cap="0" />')
+    config = load_local_config(path)
+    states = {'a': CowState(0, 0, 0), 'b': CowState(0, .9, 0)}
+    assert commands(states, [(-3, 0)], MOTION, config, {}, .2) == {'a': (0, 0), 'b': (0, 0)}
+    path.write_text('<local_behavior clearance="0" />')
+    with pytest.raises(ValueError):
+        load_local_config(path)

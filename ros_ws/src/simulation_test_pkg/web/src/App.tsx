@@ -39,6 +39,9 @@ import {
   Scenario,
   scenarioOnly,
   cowBehaviorLabel,
+  CowForces,
+  cowForceLabels,
+  defaultCowForces,
   Summary,
   terminal,
   Trajectory,
@@ -771,16 +774,25 @@ function Replay({
 }
 function ScenarioEditor({
   initial,
+  forceDefaults,
   scenarioId,
   onClose,
   onSave,
 }: {
   initial: Scenario;
+  forceDefaults?: CowForces | null;
   scenarioId?: string;
   onClose: () => void;
   onSave: () => void;
 }) {
-  const [draft, setDraft] = useState<Scenario>(() => scenarioOnly(initial)),
+  const [draft, setDraft] = useState<Scenario>(() => ({
+      ...scenarioOnly(initial),
+      cow_forces: {
+        ...defaultCowForces,
+        ...forceDefaults,
+        ...initial.cow_forces,
+      },
+    })),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const move = (
@@ -954,6 +966,36 @@ function ScenarioEditor({
               Improved interactions add gentle following and brake when another
               cow blocks movement.
             </p>
+            {draft.cow_behavior === "local_interactions" && (
+              <>
+                <h3>Interaction forces</h3>
+                <div className="form-grid">
+                  {(Object.keys(cowForceLabels) as (keyof CowForces)[]).map(
+                    (key) => (
+                      <Numeric
+                        key={key}
+                        label={cowForceLabels[key]}
+                        value={draft.cow_forces![key]}
+                        min={0}
+                        step="any"
+                        onChange={(value) =>
+                          setDraft({
+                            ...draft,
+                            cow_forces: { ...draft.cow_forces!, [key]: value },
+                          })
+                        }
+                      />
+                    ),
+                  )}
+                </div>
+                <p className="hint">
+                  Increase drone push relative to cow attraction and following
+                  for a stronger response. Separation acts at very short range.
+                  Zero disables a force; speed limits and body clearance still
+                  apply.
+                </p>
+              </>
+            )}
             <label className="input-label">
               Notes
               <textarea
@@ -1316,6 +1358,17 @@ function Compare({ runs, onClose }: { runs: Run[]; onClose: () => void }) {
                 "Cow behavior",
                 (run: Run) => cowBehaviorLabel(run.scenario.cow_behavior),
               ],
+              ...(Object.keys(cowForceLabels) as (keyof CowForces)[]).map(
+                (key) => [
+                  cowForceLabels[key],
+                  (run: Run) =>
+                    run.scenario.cow_behavior === "local_interactions"
+                      ? String(
+                          run.scenario.cow_forces?.[key] ?? "Recorded defaults",
+                        )
+                      : "—",
+                ],
+              ),
               [
                 "Simulation time",
                 (run: Run) => clock(run.simulation_duration_s),
@@ -2027,6 +2080,7 @@ export default function App() {
       {editor && (
         <ScenarioEditor
           initial={editor.initial}
+          forceDefaults={defaults?.cow_forces}
           scenarioId={editor.id}
           onClose={() => setEditor(null)}
           onSave={() => {

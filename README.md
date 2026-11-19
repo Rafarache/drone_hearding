@@ -28,6 +28,13 @@ resolution this uses 6,400 global coverage cells, down from 40,000. Defaults are
 observation footprint inside a camera sector with a 2–10 m range and 2.09 rad
 horizontal field of view.
 
+Each simulation launch places the wooden fence on the configured field edges.
+Cow controllers steer away from it, and cows must start with enough room to turn
+inside it. Drones can fly 4 m beyond the fence on each side. For example, a
+20 m × 20 m field from 0 to 20 on both axes allows flight from −4 to 24 on
+both axes. Search coverage and tracked cow positions stay inside the fence,
+including when a drone observes the field from outside.
+
 The goal settings have distinct purposes:
 
 - `goal_radius_m="3.0"` in `simulation.xml`: cows inside this radius stop
@@ -216,12 +223,12 @@ parameters replace `search_border_first`; rebuild the package and restart its
 nodes after editing XML. Positive attraction strength is `1 / (1 + cost)`.
 Equal-cost viewpoints prefer the current travel heading, using the initial
 separation heading while the startup turn is pending. Each drone retains one
-selected viewpoint until its patch is observed, blocked, or retired, so partial
-coverage and peer motion do not continuously move the target. A viewpoint that
+selected viewpoint geometry while that target remains active; a challenger
+can replace it under the 20% switching rule. Partial coverage does not move
+the retained viewpoint. A viewpoint that
 makes no patch-coverage progress in three aligned arrival observations is retired
-for 10 simulation seconds. Camera attention compares the distance to the selected
-viewpoint against the eligible local cow-group center, facing the patch when the
-viewpoint is closer and the cows otherwise.
+for 10 simulation seconds. Camera attention follows the active task: its search patch center or its
+tracked cow position.
 
 Global search destination selection runs at most once per second by default
 (`search_planning_period_s`, a positive startup parameter on each grid node).
@@ -249,20 +256,30 @@ instead of 5 Hz. Forty camera gain evaluations fell from 2.6 ms to 0.22 ms when
 both versions used `-O2`; each heading is now evaluated once instead of twice.
 These are isolated CPU timings, not a measurement of full simulation speed.
 
-Search viewpoints and existing cow push points feed **one scalar field every
-cycle**. There are no search/herding phases. The configured attraction split is
-60% search and 40% cow pushing by default; scores are normalized within groups.
-When only one group has objectives, it receives the full weight.
+Search viewpoints and cow push points compete for **one attraction point per
+drone**. The default 60% search / 40% cow settings multiply candidate scores;
+the winning target receives the full attraction budget. Scores use shared
+obstacle-aware travel distances and peer penalties, without normalization
+within categories. Search retains its capped wall-distance preference.
+
+Cow scores additionally reward distance outside the active goal radius and
+nearby cows that still need herding. Each bonus is capped: goal distance reaches
+its full bonus at 20 m, and a distance-weighted count within 5 m reaches its full
+bonus at four neighbors. The score is `weight * (1 + goal_bonus + group_bonus) /
+(1 + travel_cells + peer_penalty + search_wall_penalty)`. Both bonus weights
+default to one. The drone retains its target until a challenger scores more than
+20% better, reconsidering challengers once per second. Blocked, unreachable,
+covered, or otherwise ineligible targets are replaced immediately. Moving cow
+push points follow their associated cow; reaching one does not complete herding.
 
 Objective cells are weighted absorbing cells, with the discrete update
 `U = (left + right + up + down) / (4 + lambda)`. Other free cells use Laplace's
 equation, while exclusion and field boundaries retain their high fixed values.
-The absorption budget is 32 at 0.5 m resolution, scaled by cell area; coincident
-objectives accumulate with a cap. This allows strengths to affect the same
-solve without making weak targets repulsive. Existing gradient navigation and
+The selected objective receives an absorption budget of 32 at 0.5 m resolution,
+scaled by cell area. Existing gradient navigation and
 geodesic recovery use this field. Invalid/nonconverged fields publish a hold,
-replacing stale waypoints. Camera attention follows the nearer search viewpoint
-or eligible local cow-group center independently of these attraction weights.
+replacing stale waypoints. Camera attention follows the subject of the active
+navigation task, independently of the direction of translation.
 
 This is a heuristic balance, not a guarantee of complete coverage or finite-time
 herding for every layout. Peer crowding reduces duplicate effort without a
@@ -315,11 +332,11 @@ across the full field.
 Search uses fixed, cell-aligned patches up to 2 m by 2 m, reduced automatically
 for narrower camera footprints with a 0.5 m geometric margin. A new attraction
 is chosen from the drone's current approach side, then its viewing position and
-direction remain fixed until the patch is fully observed, blocked, or retired.
+direction remain fixed while that patch is retained as the active target.
 Partial observations never shift a patch or its selected attraction. Local and peer camera reports remove
 completed patches; reaching a viewpoint alone does not count as coverage.
 Nearby reachable viewpoints are preferred using the capped wall cost and local
-peer penalty described above. Search and cow pushing still share the potential field.
+peer penalty described above. Only the selected destination enters the potential field.
 
 A cow-pushing intermediate goal inside or exactly on any cow's 2 m exclusion
 radius is omitted. It creates no green goal, attraction, or recovery target;
@@ -333,35 +350,65 @@ Coincident starting positions use deterministic headings spaced by drone index.
 The first and subsequent search attractions use the same distance-only cost;
 the outward direction breaks equal-cost ties during the initial turn. The nearby
 peer penalty discourages duplicate searching without assigning SEARCH/HERD modes
-or exclusive territories. Cow forces can still influence the eventual path.
+or exclusive territories. Peer penalties also apply to cow target selection.
 A single drone skips the initial turn.
 
-Camera attention compares two planar distances from the drone: the distance to
-the selected global search **attraction/viewpoint**, and the distance to the
-arithmetic center of eligible remembered cows in the current local map (20 m
-square by default). If the search attraction is strictly closer, the camera faces
-the search **patch center**; otherwise it faces the cow-group center. Equal
-distances favor the cows. The comparison uses the real attraction rather than
-the local grid's clipped intermediate waypoint or the patch center itself.
+Camera attention now follows the **selected navigation task**. While herding,
+the drone faces the selected tracked cow, not its intermediate pushing point
+behind the cow. While searching, it faces the selected patch center, not the
+viewpoint it is flying toward. The inactive search candidate cannot override
+cow attention. With no active task, the camera falls back to the eligible local
+cow-group center or preserves the current heading if no cows are available.
+The initial separation turn still takes priority before normal navigation.
 
-Cows inside the normal 3 m goal radius are excluded from camera attention. Local-map
-membership is independent of camera heading/range and the temporary 5 m herding
-quiet radius. With only one available target type the camera faces it; with
-neither it preserves heading. Camera choice is independent of navigation's
-60/40 attraction allocation and does not change the selected search attraction.
+The front camera is mounted rigidly on the drone, without a yaw gimbal. A
+`focusin` point therefore controls body yaw through the position controller;
+translation toward `goto` is controlled independently, so the drone can move
+sideways or backward while looking at its subject. Turning is proportional to
+angular error and bounded by the scenario's angular speed limit, so facing a
+new subject takes time. These rules select where to look; visibility still
+depends on the camera footprint, obstacles, and tracker accuracy.
 
-Search and cow attraction shares are configured in
+Both candidate goals appear on drone maps and new web recordings: search uses
+a diamond and cow pushing uses a green cross (desktop) or square (web), linked
+to its tracked cow in the web map. ACTIVE identifies the one attraction feeding
+the field. Candidate markers do not create additional forces. New navigation
+telemetry records both goals, the selected task, and camera focus/reason. The
+web layer toggle is **Search & cow goals**; older recordings show only the goal
+information they actually recorded.
+
+Search and cow score preferences are configured in
 `ros_ws/src/grid_visualizer_pkg/config/grid_config.xml` using
 `search_attraction_percent` (60) and `cow_attraction_percent` (40). Values must
-be nonnegative and total 100. This fixed split replaces progress-based balancing;
-when only one target type is available, it receives the full budget. Cow points
-share their group budget according to their existing priorities and distances.
-Rebuild `grid_visualizer_pkg` and restart the nodes after editing the XML.
+be nonnegative and total 100; zero disables a category. Configure bonuses with
+`cow_goal_bonus_weight`, `cow_goal_bonus_range_m`, `cow_group_bonus_weight`,
+`cow_group_radius_m`, and `cow_group_cap`; `target_switch_margin` defaults to 0.2.
+Older XML files use the defaults for these additions. Legacy cow potential
+priority settings remain readable but no longer rank targets. Rebuild
+`grid_visualizer_pkg` and restart the nodes after editing XML. Drone maps show
+the single active target and score; switch logs include all score components.
+Search telemetry reports a goal only while search is actively selected.
+
+Cow intermediate goals close to the best valid search viewpoint receive an
+additional score multiplier. It is 0.05 within 3 m, smoothly rises to 1 between
+3 and 5 m using `smoothstep(x) = x*x*(3-2*x)`, and is 1 beyond 5 m. The distance
+uses global navigation destinations, not the tracked cow or search patch center.
+No feasible, enabled search viewpoint means no penalty. The final calculation is
+`adjusted_cow_score = original_cow_score * multiplier`; search scores and all
+existing target-selection, switching, camera, and recovery rules stay the same.
+A sufficiently high cow score can therefore still win.
+
+Configure `cow_search_penalty_inner_m` (3), `cow_search_penalty_outer_m` (5), and
+`cow_search_penalty_max` (0.95) in `grid_config.xml`. The inner distance must be
+nonnegative, the outer distance must be larger, and maximum reduction must be
+between 0 and 1; all must be finite. A maximum of 0 disables this penalty.
+Older configurations use the defaults. The `cow score` diagnostics report the
+original score, multiplier, adjusted score, and search separation (`none` when
+no feasible search reference exists).
 
 ## Distance-field recovery
 
-Relaxation remains the normal controller, with the configured 60% search / 40%
-cow attraction allocation. `enable_geodesic_field_fallback=1` enables recovery
+Relaxation remains the normal controller, with one full-strength attraction. `enable_geodesic_field_fallback=1` enables recovery
 when measured motion stalls or oscillates, or when relaxation fails to converge.
 The default stall window is 6 simulation seconds and the confinement threshold
 is 0.4 m. Larger back-and-forth motion also qualifies when it contains at least
@@ -399,8 +446,8 @@ Recovery respects fixed cells, prevents diagonal corner cutting, and caps each
 step at the smaller of one grid cell and `max_goto_movement_m`. The vector view
 keeps the relaxed field arrows and adds a magenta commanded arrow and retained
 target marker, labelled RECOVERY or HANDOFF WATCH. Transition logs identify the
-trigger and selected target. Camera attention keeps using the search-attraction
-versus cow-center distance comparison during navigation recovery.
+trigger and selected target. Camera attention continues facing the selected
+task's cow or search patch during navigation recovery.
 
 Thresholds are in `ros_ws/src/grid_visualizer_pkg/config/grid_config.xml`.
 Rebuild `grid_visualizer_pkg` and restart the nodes to apply them. Recovery still

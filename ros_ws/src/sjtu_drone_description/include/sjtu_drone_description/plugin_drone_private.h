@@ -103,6 +103,9 @@ public:
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
 
 private:
+  bool limit_flight_{false};
+  double flight_min_x_{0.0}, flight_max_x_{0.0}, flight_min_y_{0.0}, flight_max_y_{0.0};
+
   rclcpp::SubscriptionOptions create_subscription_options(
     std::string topic_name,
     uint32_t queue_size);

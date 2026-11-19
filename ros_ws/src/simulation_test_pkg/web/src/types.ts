@@ -26,11 +26,22 @@ export const visualizationLabels: Record<keyof Visualizations, string> = {
   camera: "Annotated cameras",
   tracker: "Cow tracker plot",
 };
+export type NavigationState = {
+  active: "search" | "cow" | null;
+  camera?: { position: [number, number]; reason: string };
+  search: SearchGoal | null;
+  cow: {
+    position: [number, number];
+    cow: [number, number];
+    score: number;
+  } | null;
+};
 export type SearchGoal = {
   viewpoint: [number, number];
   patch_center: [number, number];
   patch: [number, number][];
   strength: number;
+  score?: number;
 };
 export type DroneSearch = {
   drone: string;
@@ -43,6 +54,7 @@ export type DroneSearch = {
   };
   cells: [number, number][];
   goals: { t: number; goal: SearchGoal | null }[];
+  navigation?: { t: number; state: NavigationState | null }[];
 };
 export type SearchHistory = { available: boolean; drones: DroneSearch[] };
 export type LiveState = {

@@ -16,6 +16,20 @@ from .storage import TrajectoryWriter, atomic_json, utcnow
 from .telemetry import Recording
 
 
+def desktop_environment(environment, config_path='/ros2_ws/.lab-display/display.json'):
+    """Read refreshed host credentials instead of Docker's frozen login environment."""
+    result = dict(environment)
+    path = Path(config_path)
+    try:
+        settings = json.loads(path.read_text())
+        authority = path.with_name('Xauthority')
+        if isinstance(settings.get('display'), str) and settings['display'] and authority.is_file():
+            result.update(DISPLAY=settings['display'], XAUTHORITY=str(authority))
+    except (OSError, ValueError):
+        pass
+    return result
+
+
 def display_available(environment, log):
     """Check X11 access, including authentication, without risking the worker."""
     if not environment.get('DISPLAY'):
@@ -122,7 +136,7 @@ def execute(run_dir):
         with socket.socket() as reservation:
             reservation.bind(('127.0.0.1', 0))
             master_port = reservation.getsockname()[1]
-        environment = dict(os.environ, GAZEBO_MASTER_URI=f'http://127.0.0.1:{master_port}',
+        environment = dict(desktop_environment(os.environ), GAZEBO_MASTER_URI=f'http://127.0.0.1:{master_port}',
                            ROS_LOG_DIR=str(run_dir / 'ros_logs'), QT_QPA_PLATFORM='xcb')
         from .configuration import sha256
         from ament_index_python.packages import get_package_prefix, get_package_share_directory

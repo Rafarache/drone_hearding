@@ -262,6 +262,13 @@ class YoloCowSubscriber(Node):
 
         self.config = load_yolo_config(
             self.declare_parameter('config_file', '').value or None)
+        bounds = self.declare_parameter('pasture_bounds', [0.0] * 4).value
+        self.pasture_bounds = bounds if any(bounds) else None
+        if self.pasture_bounds and (
+            len(bounds) != 4 or not all(math.isfinite(v) for v in bounds)
+            or bounds[0] >= bounds[1] or bounds[2] >= bounds[3]
+        ):
+            raise ValueError('Expected ordered pasture bounds')
         self.namespace = str(
             self.declare_parameter('drone_namespace_prefix', '').value
         )
@@ -530,6 +537,7 @@ class YoloCowSubscriber(Node):
             timestamp=timestamp,
             camera_views=camera_views,
         )
+        tracks = [track for track in tracks if self._inside_pasture(track['x'], track['y'])]
         self._log_tracker_diagnostics(timestamp)
         if self.plotter is not None:
             self.plotter.update(timestamp, tracks)
@@ -569,10 +577,20 @@ class YoloCowSubscriber(Node):
             f"removed={diagnostics['removed_tracks']}"
         )
 
+    def _inside_pasture(self, x, y):
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return False
+        if self.pasture_bounds is None:
+            return True
+        left, right, bottom, top = self.pasture_bounds
+        return left <= x <= right and bottom <= y <= top
+
     def _merge_camera_measurements(self, batches):
         clusters = []
         for source_name, (_, measurements, _) in batches.items():
             for measurement in measurements:
+                if not self._inside_pasture(*measurement):
+                    continue
                 measurement = np.asarray(measurement, dtype=float)
                 candidates = [
                     (np.linalg.norm(measurement - cluster['center']), cluster)

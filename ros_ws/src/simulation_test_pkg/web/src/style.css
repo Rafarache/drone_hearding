@@ -719,6 +719,11 @@ main {
   border-radius: 50%;
   display: inline-block;
 }
+.map-legend .legend-flight-padding {
+  background: #e8cfb4;
+  border: 2px solid #895632;
+  border-radius: 2px;
+}
 .legend-drone {
   background: #2684de;
   border-radius: 1px !important;

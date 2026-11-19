@@ -105,3 +105,37 @@ describe("search replay", () => {
     expect(searchAtTime(history, 4, [])).toEqual([]);
   });
 });
+
+it("replays both candidate goals and camera focus without exposing future targets", () => {
+  const navigation = {
+    active: "cow" as const,
+    search: null,
+    cow: {
+      position: [8, 0] as [number, number],
+      cow: [4, 0] as [number, number],
+      score: 0.2,
+    },
+    camera: { position: [4, 0] as [number, number], reason: "active_cow" },
+  };
+  const history: SearchHistory = {
+    available: true,
+    drones: [
+      {
+        drone: "drone0",
+        first_t: 0,
+        grid: { width: 2, height: 2, resolution: 1, origin: [0, 0] },
+        cells: [],
+        goals: [],
+        navigation: [
+          { t: 2, state: navigation },
+          { t: 4, state: null },
+        ],
+      },
+    ],
+  };
+  expect(searchAtTime(history, 1, ["drone0"])[0].navigation).toBeNull();
+  expect(searchAtTime(history, 3, ["drone0"])[0].navigation).toEqual(
+    navigation,
+  );
+  expect(searchAtTime(history, 4, ["drone0"])[0].navigation).toBeNull();
+});

@@ -35,9 +35,20 @@
   <search_wall_cap_cells>10.0</search_wall_cap_cells>
   <search_peer_weight>2.0</search_peer_weight>
   <search_peer_radius_cells>10.0</search_peer_radius_cells>
-  <!-- Fixed attraction budget split when both search and cow targets exist. -->
+  <!-- Score preferences for choosing one target; the winner gets full attraction. -->
   <search_attraction_percent>60.0</search_attraction_percent>
   <cow_attraction_percent>40.0</cow_attraction_percent>
+  <cow_goal_bonus_weight>1.0</cow_goal_bonus_weight>
+  <cow_goal_bonus_range_m>20.0</cow_goal_bonus_range_m>
+  <cow_group_bonus_weight>1.0</cow_group_bonus_weight>
+  <cow_group_radius_m>5.0</cow_group_radius_m>
+  <cow_group_cap>4.0</cow_group_cap>
+  <target_switch_margin>0.2</target_switch_margin>
+  <!-- Cow score multiplier: 0.05 within 3 m of the best valid search viewpoint,
+       smoothly increasing to 1 at 5 m. No effect without a valid search target. -->
+  <cow_search_penalty_inner_m>3.0</cow_search_penalty_inner_m>
+  <cow_search_penalty_outer_m>5.0</cow_search_penalty_outer_m>
+  <cow_search_penalty_max>0.95</cow_search_penalty_max>
 
   <show_occupancy_grid>0</show_occupancy_grid>
   <show_vector_grid>1</show_vector_grid>

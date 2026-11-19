@@ -6,6 +6,7 @@ from types import MethodType, SimpleNamespace
 import numpy as np
 import pytest
 from sensor_msgs.msg import Image
+from std_msgs.msg import Header
 
 from yolo_pkg.config import load_yolo_config
 from yolo_pkg.search_observation import ObservationSampler
@@ -20,6 +21,7 @@ def pipeline(use_kalman_filter):
     fake = SimpleNamespace(
         config=config, observation_sampler=ObservationSampler(),
         camera_horizontal_fov_rad=config.horizontal_fov_rad,
+        pasture_bounds=None,
         show_annotated_camera=False, pending_batch_start_timestamp=None,
         pending_detection_batches={}, expected_camera_names={'drone0'},
         drone_index_by_name={'drone0': 0}, plotter=None,
@@ -33,7 +35,8 @@ def pipeline(use_kalman_filter):
         tracker=create_cow_tracker(config),
     )
     for method in ('_flush_stale_detection_batch', '_process_detection_batch',
-                   '_merge_camera_measurements', '_publish_tracks', 'listener_callback'):
+                   '_inside_pasture', '_merge_camera_measurements', '_publish_tracks',
+                   'listener_callback'):
         setattr(fake, method, MethodType(getattr(YoloCowSubscriber, method), fake))
     fake.tracker.update([(5.0, 0.0)])
     return fake, tracks, observations
@@ -73,3 +76,14 @@ def test_missing_pose_or_failed_processing_is_not_empty_evidence(use_kalman_filt
     assert not tracks and not observations
     assert len(fake.tracker.tracks) == 1
     assert fake.tracker.tracks[0].lost_frames == 0
+
+
+@pytest.mark.parametrize('use_kalman_filter', [False, True])
+def test_exterior_detections_do_not_enter_cow_memory(use_kalman_filter):
+    fake, tracks, _ = pipeline(use_kalman_filter)
+    fake.pasture_bounds = (0.0, 20.0, -2.0, 18.0)
+    measurements = [(5.0, 0.0), (22.0, 3.0), (-2.0, 3.0), (5.0, 19.0)]
+    fake.pending_detection_batches = {'drone0': (1.0, measurements, Header())}
+    fake._process_detection_batch()
+    assert len(fake.tracker.tracks) == 1
+    assert len(tracks[-1].poses) == 1

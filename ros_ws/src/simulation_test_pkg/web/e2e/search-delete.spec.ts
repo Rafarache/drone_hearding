@@ -83,6 +83,21 @@ test("search layer toggles and single/bulk experiment deletion", async ({
   page,
   request,
 }) => {
+  await page.addInitScript(() => {
+    const labels: string[] = [];
+    (window as unknown as { mapLabels: string[] }).mapLabels = labels;
+    const original = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (
+      text,
+      x,
+      y,
+      maxWidth,
+    ) {
+      labels.push(String(text));
+      if (maxWidth === undefined) return original.call(this, text, x, y);
+      return original.call(this, text, x, y, maxWidth);
+    };
+  });
   const scenario = await (await request.get("/api/defaults")).json();
   let runs = ["a", "b", "c"].map((key, index) => ({
     id: key.repeat(32),
@@ -122,6 +137,28 @@ test("search layer toggles and single/bulk experiment deletion", async ({
             cells: [
               [index, 0],
               [index + 4, 5],
+            ],
+            navigation: [
+              {
+                t: 0,
+                state: {
+                  active: "cow",
+                  search: {
+                    viewpoint: [index, 0],
+                    patch_center: [5, 5],
+                    patch: [
+                      [4, 4],
+                      [6, 4],
+                      [6, 6],
+                      [4, 6],
+                    ],
+                    strength: 0,
+                    score: 0.1,
+                  },
+                  cow: { position: [-5, index], cow: [-1, index], score: 0.2 },
+                  camera: { position: [-1, index], reason: "active_cow" },
+                },
+              },
             ],
             goals: [
               {
@@ -168,6 +205,17 @@ test("search layer toggles and single/bulk experiment deletion", async ({
   await expect(
     page.getByLabel("Searched areas", { exact: true }),
   ).toBeChecked();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const labels = (window as unknown as { mapLabels: string[] }).mapLabels;
+        return (
+          labels.some((text) => text.includes("D0 SEARCH")) &&
+          labels.some((text) => text.includes("D0 COW PUSH ACTIVE"))
+        );
+      }),
+    )
+    .toBe(true);
   const canvas = page.locator(".map-wrap canvas");
   const before = await canvas.evaluate((element) =>
     (element as HTMLCanvasElement).toDataURL(),
@@ -179,7 +227,7 @@ test("search layer toggles and single/bulk experiment deletion", async ({
     )
     .not.toBe(before);
   await page.getByLabel("Unsearched areas", { exact: true }).uncheck();
-  await page.getByLabel("Search goals", { exact: true }).uncheck();
+  await page.getByLabel("Search & cow goals", { exact: true }).uncheck();
   await page.getByRole("checkbox", { name: /^D0/ }).uncheck();
   await page
     .getByRole("button", { name: "Delete experiment", exact: true })

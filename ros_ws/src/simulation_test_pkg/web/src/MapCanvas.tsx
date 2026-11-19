@@ -11,6 +11,7 @@ import {
 import { interpolate, trailOpacity, searchAtTime } from "./replay";
 const drones = ["#2684de", "#5469d4", "#198c93", "#865ad3"];
 const cows = ["#d86f4d", "#b98b2e", "#ca565e", "#9b6b51"];
+const flightPaddingM = 4;
 export function MapCanvas({
   scenario,
   frames = [],
@@ -82,17 +83,24 @@ export function MapCanvas({
     element.height = Math.round(bounds.height * dpr);
     context.scale(dpr, dpr);
     const { width, height } = bounds,
-      padding = 36,
+      margin = 36,
+      paddingM = edit ? 0 : flightPaddingM,
+      viewWidth = scenario.map.width_m + 2 * paddingM,
+      viewHeight = scenario.map.height_m + 2 * paddingM,
       scale = Math.min(
-        (width - padding * 2) / scenario.map.width_m,
-        (height - padding * 2) / scenario.map.height_m,
+        (width - margin * 2) / viewWidth,
+        (height - margin * 2) / viewHeight,
       );
-    const plotW = scenario.map.width_m * scale,
-      plotH = scenario.map.height_m * scale,
+    const plotW = viewWidth * scale,
+      plotH = viewHeight * scale,
       left = (width - plotW) / 2,
       top = (height - plotH) / 2;
-    const minX = scenario.map.center_x - scenario.map.width_m / 2,
-      maxY = scenario.map.center_y + scenario.map.height_m / 2;
+    const minX = scenario.map.center_x - viewWidth / 2,
+      maxY = scenario.map.center_y + viewHeight / 2,
+      fieldLeft = left + paddingM * scale,
+      fieldTop = top + paddingM * scale,
+      fieldWidth = scenario.map.width_m * scale,
+      fieldHeight = scenario.map.height_m * scale;
     transform.current = {
       left,
       top,
@@ -108,11 +116,15 @@ export function MapCanvas({
     ];
     context.fillStyle = "#f7fafb";
     context.fillRect(0, 0, width, height);
+    if (paddingM) {
+      context.fillStyle = "#e8cfb4";
+      context.fillRect(left, top, plotW, plotH);
+    }
     context.fillStyle = "#fff";
-    context.fillRect(left, top, plotW, plotH);
+    context.fillRect(fieldLeft, fieldTop, fieldWidth, fieldHeight);
     context.save();
     context.beginPath();
-    context.rect(left, top, plotW, plotH);
+    context.rect(fieldLeft, fieldTop, fieldWidth, fieldHeight);
     context.clip();
     for (const state of searchStates) {
       const g = state.grid;
@@ -147,7 +159,7 @@ export function MapCanvas({
     context.restore();
     const step = Math.max(
       1,
-      Math.ceil(Math.max(scenario.map.width_m, scenario.map.height_m) / 8 / 5) *
+      Math.ceil(Math.max(viewWidth, viewHeight) / 8 / 5) *
         5,
     );
     context.font = "10px system-ui";
@@ -157,7 +169,7 @@ export function MapCanvas({
     context.lineWidth = 1;
     for (
       let x = Math.ceil(minX / step) * step;
-      x <= minX + scenario.map.width_m;
+      x <= minX + viewWidth;
       x += step
     ) {
       const px = pixel(x, 0)[0];
@@ -168,7 +180,7 @@ export function MapCanvas({
       context.fillText(`${x}`, px, top + plotH + 19);
     }
     for (
-      let y = Math.ceil((maxY - scenario.map.height_m) / step) * step;
+      let y = Math.ceil((maxY - viewHeight) / step) * step;
       y <= maxY;
       y += step
     ) {
@@ -181,11 +193,20 @@ export function MapCanvas({
     }
     context.strokeStyle = "#cfdbe1";
     context.strokeRect(left, top, plotW, plotH);
+    if (paddingM) {
+      context.strokeStyle = "#895632";
+      context.lineWidth = 2;
+      context.strokeRect(fieldLeft, fieldTop, fieldWidth, fieldHeight);
+    }
     context.save();
     context.beginPath();
     context.rect(left, top, plotW, plotH);
     context.clip();
     const goal = pixel(scenario.goal.x, scenario.goal.y);
+    context.save();
+    context.beginPath();
+    context.rect(fieldLeft, fieldTop, fieldWidth, fieldHeight);
+    context.clip();
     context.beginPath();
     context.arc(
       goal[0],
@@ -229,6 +250,7 @@ export function MapCanvas({
     context.moveTo(goal[0], goal[1] - 6);
     context.lineTo(goal[0], goal[1] + 6);
     context.stroke();
+    context.restore();
     for (const [name, points] of trailGroups) {
       let previous: { x: number; y: number; t: number } | null = null;
       const index = Number(name.match(/\d+$/)?.[0] || 0);
@@ -258,10 +280,13 @@ export function MapCanvas({
     context.globalAlpha = 1;
     if (showSearchGoals) {
       for (const state of searchStates) {
-        if (!state.goal) continue;
+        const searchGoal = state.navigation
+          ? state.navigation.search
+          : state.goal;
+        if (!searchGoal) continue;
         const index = Number(state.drone.match(/\d+$/)?.[0] || 0),
           color = drones[index % 4],
-          target = state.goal;
+          target = searchGoal;
         context.strokeStyle = color;
         context.fillStyle = color + "18";
         context.lineWidth = 1.7;
@@ -295,8 +320,41 @@ export function MapCanvas({
         context.textAlign = "left";
         context.fillStyle = color;
         context.fillText(
-          label(state.drone, "drone") + " SEARCH",
+          label(state.drone, "drone") +
+            " SEARCH" +
+            (state.navigation?.active === "search" ||
+            (!state.navigation && state.goal)
+              ? " ACTIVE"
+              : ""),
           Math.max(left + 3, Math.min(left + plotW - 65, p[0] + 10)),
+          Math.max(top + 12, p[1] - 10),
+        );
+      }
+    }
+    if (showSearchGoals) {
+      for (const state of searchStates) {
+        const target = state.navigation?.cow;
+        if (!target) continue;
+        const p = pixel(...target.position),
+          cow = pixel(...target.cow);
+        const active = state.navigation?.active === "cow";
+        context.strokeStyle = "#198c53";
+        context.lineWidth = active ? 3 : 1.5;
+        context.setLineDash([4, 4]);
+        context.beginPath();
+        context.moveTo(p[0], p[1]);
+        context.lineTo(cow[0], cow[1]);
+        context.stroke();
+        context.setLineDash([]);
+        context.fillStyle = active ? "#d6eadb" : "#fff";
+        context.fillRect(p[0] - 6, p[1] - 6, 12, 12);
+        context.strokeRect(p[0] - 6, p[1] - 6, 12, 12);
+        context.font = "600 10px system-ui";
+        context.textAlign = "left";
+        context.fillStyle = "#198c53";
+        context.fillText(
+          label(state.drone, "drone") + " COW PUSH" + (active ? " ACTIVE" : ""),
+          Math.max(left + 3, Math.min(left + plotW - 130, p[0] + 10)),
           Math.max(top + 12, p[1] - 10),
         );
       }
@@ -304,6 +362,10 @@ export function MapCanvas({
     if (showDetections) {
       const detection = [...detections].reverse().find((d) => d.t <= time);
       if (detection) {
+        context.save();
+        context.beginPath();
+        context.rect(fieldLeft, fieldTop, fieldWidth, fieldHeight);
+        context.clip();
         context.strokeStyle = "#9a61c8";
         context.lineWidth = 1.7;
         context.setLineDash([3, 3]);
@@ -313,7 +375,7 @@ export function MapCanvas({
           context.arc(xy[0], xy[1], 8, 0, Math.PI * 2);
           context.stroke();
         }
-        context.setLineDash([]);
+        context.restore();
       }
     }
     context.restore();

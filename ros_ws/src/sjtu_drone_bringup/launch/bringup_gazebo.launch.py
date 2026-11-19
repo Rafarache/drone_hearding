@@ -44,6 +44,14 @@ def _launch_setup(context):
             tag.appendChild(
                 robot_description_config.createTextNode(model_namespace)
             )
+    bounds = LaunchConfiguration('flight_bounds').perform(context)
+    if bounds:
+        controller = next(
+            element for element in robot_description_config.getElementsByTagName('plugin')
+            if element.getAttribute('name') == 'simple_drone')
+        element = robot_description_config.createElement('flightBounds')
+        element.appendChild(robot_description_config.createTextNode(bounds))
+        controller.appendChild(element)
     robot_description = robot_description_config.toxml()
 
     return [
@@ -106,6 +114,7 @@ def generate_launch_description():
             DeclareLaunchArgument('model_ns'),
             DeclareLaunchArgument('drone_control_config_file', default_value=''),
             DeclareLaunchArgument('vehicle_config_file', default_value=''),
+            DeclareLaunchArgument('flight_bounds', default_value=''),
             OpaqueFunction(function=_launch_setup),
         ]
     )

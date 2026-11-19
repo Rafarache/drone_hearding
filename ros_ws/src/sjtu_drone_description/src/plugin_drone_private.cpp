@@ -14,6 +14,9 @@
 
 #include "gazebo_ros/conversions/builtin_interfaces.hpp"
 #include <gazebo_ros/conversions/geometry_msgs.hpp>
+#include <algorithm>
+#include <sstream>
+#include <stdexcept>
 
 #include "sjtu_drone_description/plugin_drone_private.h"
 
@@ -191,6 +194,17 @@ void DroneSimpleControllerPrivate::LoadControllerSettings(
   gazebo::physics::ModelPtr _model,
   sdf::ElementPtr _sdf)
 {
+  if (_sdf->HasElement("flightBounds")) {
+    std::istringstream bounds(_sdf->Get<std::string>("flightBounds"));
+    if (!(bounds >> flight_min_x_ >> flight_max_x_ >> flight_min_y_ >> flight_max_y_) ||
+      !std::isfinite(flight_min_x_) || !std::isfinite(flight_max_x_) ||
+      !std::isfinite(flight_min_y_) || !std::isfinite(flight_max_y_) ||
+      flight_min_x_ >= flight_max_x_ || flight_min_y_ >= flight_max_y_)
+    {
+      throw std::invalid_argument("Invalid drone flightBounds");
+    }
+    limit_flight_ = true;
+  }
   controllers_.roll.Load(_sdf, "rollpitch");
   controllers_.pitch.Load(_sdf, "rollpitch");
   controllers_.yaw.Load(_sdf, "yaw");
@@ -465,6 +479,33 @@ void DroneSimpleControllerPrivate::UpdateDynamics(double dt)
 
   // Get Pose/Orientation from Gazebo
   pose = link->WorldPose();
+  if (limit_flight_) {
+    const auto bounded = [](double value, double low, double high) {
+      return std::max(low, std::min(value, high));
+    };
+    const double x = bounded(pose.Pos().X(), flight_min_x_, flight_max_x_);
+    const double y = bounded(pose.Pos().Y(), flight_min_y_, flight_max_y_);
+    if (x != pose.Pos().X() || y != pose.Pos().Y()) {
+      auto model = link->GetModel();
+      auto model_pose = model->WorldPose();
+      auto model_velocity = model->WorldLinearVel();
+      model_pose.Pos().X() += x - pose.Pos().X();
+      model_pose.Pos().Y() += y - pose.Pos().Y();
+      if ((x == flight_min_x_ && model_velocity.X() < 0.0) ||
+        (x == flight_max_x_ && model_velocity.X() > 0.0))
+      {
+        model_velocity.X() = 0.0;
+      }
+      if ((y == flight_min_y_ && model_velocity.Y() < 0.0) ||
+        (y == flight_max_y_ && model_velocity.Y() > 0.0))
+      {
+        model_velocity.Y() = 0.0;
+      }
+      model->SetWorldPose(model_pose);
+      model->SetLinearVel(model_velocity);
+      pose = link->WorldPose();
+    }
+  }
   angular_velocity = link->WorldAngularVel();
   euler = pose.Rot().Euler();
   acceleration = (link->WorldLinearVel() - velocity) / dt;
@@ -517,6 +558,17 @@ void DroneSimpleControllerPrivate::UpdateDynamics(double dt)
     acceleration);
   ignition::math::v6::Vector3<double> angular_velocity_body = pose.Rot().RotateVectorReverse(
     angular_velocity);
+  const auto limit_velocity = [this](ignition::math::v6::Vector3<double> requested) {
+      if (!limit_flight_) {return requested;}
+      // Slow outward motion during the last metre of flight on each axis.
+      const auto axis = [](double v, double p, double low, double high) {
+          const double room = v < 0.0 ? p - low : high - p;
+          return v * std::max(0.0, std::min(room, 1.0));
+        };
+      requested.X() = axis(requested.X(), position.X(), flight_min_x_, flight_max_x_);
+      requested.Y() = axis(requested.Y(), position.Y(), flight_min_y_, flight_max_y_);
+      return requested;
+    };
 
   // update controllers
   force.Set(0.0, 0.0, 0.0);
@@ -529,10 +581,7 @@ void DroneSimpleControllerPrivate::UpdateDynamics(double dt)
       double vy = controllers_.pos_y.update(cmd_vel.linear.y, position[1], poschange[1], dt);
       double vz = controllers_.pos_z.update(cmd_vel.linear.z, position[2], poschange[2], dt);
 
-      ignition::math::v6::Vector3<double> vb = heading_quaternion.RotateVectorReverse(
-        ignition::math::v6::Vector3<double>(
-          vx, vy,
-          vz));
+      auto vb = heading_quaternion.RotateVectorReverse(limit_velocity({vx, vy, vz}));
 
       double pitch_command = controllers_.velocity_x.update(
         vb[0], velocity_xy[0],
@@ -555,11 +604,16 @@ void DroneSimpleControllerPrivate::UpdateDynamics(double dt)
     //normal control
     if (navi_state == FLYING_MODEL) {
       //hovering
+      auto requested = ignition::math::v6::Vector3<double>(cmd_vel.linear.x, cmd_vel.linear.y, 0);
+      if (limit_flight_) {
+        requested = heading_quaternion.RotateVectorReverse(
+          limit_velocity(heading_quaternion.RotateVector(requested)));
+      }
       double pitch_command = controllers_.velocity_x.update(
-        cmd_vel.linear.x, velocity_xy[0],
+        requested.X(), velocity_xy[0],
         acceleration_xy[0], dt) / gravity;
       double roll_command = -controllers_.velocity_y.update(
-        cmd_vel.linear.y, velocity_xy[1],
+        requested.Y(), velocity_xy[1],
         acceleration_xy[1], dt) / gravity;
       torque[0] = inertia[0] * controllers_.roll.update(
         roll_command, euler[0],

@@ -83,6 +83,12 @@ class LiveViews:
                 request.parameters = [Parameter(name, Parameter.Type.BOOL, self.settings[key]).to_parameter_msg()
                                       for name, key in parameters.items()]
                 self.futures[target] = (self.revision, client.call_async(request))
+        if self.virtual_display and any(self.settings.values()):
+            self.errors['display'] = ('Desktop access was unavailable when this run started. '
+                'Its windows are on a hidden virtual display. Refresh desktop credentials '
+                'with ./start_lab.sh, then start a new run to show desktop windows.')
+        else:
+            self.errors.pop('display', None)
         self._viewers()
         if time.monotonic() - self.last_write >= .25:
             stable = all(self.applied.get(t) == self.revision for t in self.targets)

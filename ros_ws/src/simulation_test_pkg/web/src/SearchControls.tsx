@@ -1,27 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { api, Run, SearchHistory, label, terminal } from "./types";
 import { searchAtTime } from "./replay";
+import { usePollingResource } from "./usePollingResource";
 export const emptySearch: SearchHistory = { available: false, drones: [] };
 export function useSearchHistory(run: Run) {
-  const [data, setData] = useState<SearchHistory>(emptySearch);
-  const [error, setError] = useState("");
   const duration = run.simulation_duration_s || 0;
-  useEffect(() => {
-    let active = true;
-    api<SearchHistory>(`/runs/${run.id}/search?end=${duration}`)
-      .then((value) => {
-        if (active) {
-          setData(value);
-          setError("");
-        }
-      })
-      .catch((reason) => {
-        if (active) setError(reason.message);
-      });
-    return () => {
-      active = false;
-    };
-  }, [run.id, run.status, duration]);
+  const live = !terminal(run.status);
+  const { data, error } = usePollingResource(
+    `${run.id}/${live ? "live" : "finished"}/search`,
+    (signal) =>
+      api<SearchHistory>(`/runs/${run.id}/search?end=${duration}`, { signal }),
+    emptySearch,
+    live ? 1000 : undefined,
+  );
   return { data, error };
 }
 export function SearchControls({
@@ -91,7 +82,7 @@ export function SearchControls({
                   checked={goals}
                   onChange={(e) => setGoals(e.target.checked)}
                 />
-                Search goals
+                Search & cow goals
               </label>
             </div>
             <div className="drone-layer-list">
@@ -115,6 +106,8 @@ export function SearchControls({
                       {state
                         ? `${state.percent.toFixed(1)}% searched`
                         : "No state at this time"}
+                      {state?.navigation?.camera &&
+                        ` · Camera: ${state.navigation.camera.reason.replaceAll("_", " ")}`}
                     </span>
                   </label>
                 );
@@ -123,7 +116,9 @@ export function SearchControls({
             <p>
               Areas show the combined recorded knowledge of selected drones,
               including received peer observations. Goal diamonds mark viewing
-              positions; dashed boxes mark search patches.
+              positions; dashed boxes mark search patches. Green squares mark
+              cow pushing positions, with a line to the tracked cow. ACTIVE
+              marks the single navigation attraction.
             </p>
           </>
         ) : (

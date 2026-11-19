@@ -69,6 +69,10 @@ export function searchAtTime(
       return {
         ...drone,
         visibleCells: cells,
+        navigation:
+          [...(drone.navigation ?? [])]
+            .reverse()
+            .find((state) => state.t <= time)?.state ?? null,
         goal,
         percent: (cells.length / (drone.grid.width * drone.grid.height)) * 100,
       };

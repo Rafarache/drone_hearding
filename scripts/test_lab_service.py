@@ -11,6 +11,7 @@ import shutil
 import signal
 import socketserver
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -105,7 +106,16 @@ class LabService:
         log.flush()
         subprocess.run(args, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, check=True)
 
+    def refresh_display(self):
+        try:
+            subprocess.run([sys.executable, str(Path(__file__).with_name('lab_display.py')),
+                            str(self.workspace)], check=False, timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            # A desktop issue must not stop the experiment supervisor.
+            pass
+
     def start_backend(self):
+        self.refresh_display()
         self.backend = subprocess.Popen([
             'docker', 'exec', '-i', self.container, 'bash', '-lc',
             'source /opt/ros/iron/setup.bash && source /ros2_ws/install/setup.bash && '
@@ -222,7 +232,11 @@ def main():
                 signal.signal(signum, lambda *_: service.stopping.set())
             try:
                 service.start_backend()
+                next_display_refresh = time.monotonic() + 5
                 while not service.stopping.wait(.5):
+                    if time.monotonic() >= next_display_refresh:
+                        service.refresh_display()
+                        next_display_refresh = time.monotonic() + 5
                     if service.backend.poll() is not None and not (service.worker and service.worker.is_alive()):
                         raise RuntimeError('The lab backend stopped unexpectedly.')
             finally:

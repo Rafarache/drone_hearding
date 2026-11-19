@@ -14,6 +14,42 @@ def _point(value):
     return result
 
 
+def _goal(goal):
+    if goal is None:
+        return None
+    if len(goal['patch']) != 4:
+        raise ValueError('Expected four search patch corners')
+    result = {'viewpoint': _point(goal['viewpoint']), 'patch_center': _point(goal['patch_center']),
+              'patch': [_point(p) for p in goal['patch']], 'strength': _score(goal['strength'])}
+    if 'score' in goal:
+        result['score'] = _score(goal['score'])
+    return result
+
+
+def _score(value):
+    value = float(value)
+    if not math.isfinite(value) or value < 0:
+        raise ValueError('Invalid target score or strength')
+    return value
+
+
+def _navigation(value):
+    if value is None:
+        return None
+    if value['active'] not in (None, 'search', 'cow'):
+        raise ValueError('Invalid active navigation task')
+    cow = value.get('cow')
+    result = {'active': value['active'], 'search': _goal(value.get('search')),
+            'cow': None if cow is None else {'position': _point(cow['position']),
+                'cow': _point(cow['cow']), 'score': _score(cow['score'])}}
+    camera = value.get('camera')
+    if camera is not None:
+        if camera['reason'] not in ('active_search', 'active_cow', 'local_cows', 'heading', 'startup_separation'):
+            raise ValueError('Invalid camera focus reason')
+        result['camera'] = {'position': _point(camera['position']), 'reason': camera['reason']}
+    return result
+
+
 def normalize_state(value):
     value = json.loads(value) if isinstance(value, str) else value
     if not isinstance(value, dict):
@@ -31,17 +67,14 @@ def normalize_state(value):
     cells = grid['seen_cells']
     if not isinstance(cells, list) or any(type(i) is not int or i < 0 or i >= width * height for i in cells):
         raise ValueError('Invalid searched-cell index')
-    goal = value.get('goal')
-    if goal is not None:
-        if len(goal['patch']) != 4:
-            raise ValueError('Expected four search patch corners')
-        goal = {'viewpoint': _point(goal['viewpoint']), 'patch_center': _point(goal['patch_center']),
-                'patch': [_point(p) for p in goal['patch']], 'strength': float(goal['strength'])}
-        if not math.isfinite(goal['strength']) or goal['strength'] < 0:
-            raise ValueError('Invalid search strength')
-    return {'version': 1, 'frame_id': 'map', 'stamp_s': stamp,
-            'grid': {'width': width, 'height': height, 'resolution': resolution,
-                     'origin': _point(grid['origin']), 'seen_cells': sorted(set(cells))}, 'goal': goal}
+    result = {'version': 1, 'frame_id': 'map', 'stamp_s': stamp,
+              'grid': {'width': width, 'height': height, 'resolution': resolution,
+                       'origin': _point(grid['origin']), 'seen_cells': sorted(set(cells))},
+              'goal': _goal(value.get('goal'))}
+    if 'navigation' in value:
+        result['navigation'] = _navigation(value['navigation'])
+    return result
+
 
 
 class SearchHistory:
@@ -54,7 +87,9 @@ class SearchHistory:
             CREATE INDEX IF NOT EXISTS search_cells_time ON search_cells(drone,seen_at);
             CREATE TABLE IF NOT EXISTS search_goals (
                 drone TEXT, t REAL, goal TEXT, PRIMARY KEY(drone,t));''')
+        db.execute('CREATE TABLE IF NOT EXISTS navigation_states (drone TEXT, t REAL, state TEXT, PRIMARY KEY(drone,t))')
         self.previous = {}
+        self.previous_navigation = {}
 
     def record(self, drone, t, state):
         geometry = {k: v for k, v in state['grid'].items() if k != 'seen_cells'}
@@ -75,6 +110,11 @@ class SearchHistory:
         if goal_json != old_goal:
             self.db.execute('INSERT OR REPLACE INTO search_goals VALUES (?,?,?)', (drone, t, goal_json))
         self.previous[drone] = (t, geometry, cells, goal_json)
+        if 'navigation' in state:
+            navigation = json.dumps(state['navigation'], separators=(',', ':'), allow_nan=False)
+            if self.previous_navigation.get(drone) != navigation:
+                self.db.execute('INSERT OR REPLACE INTO navigation_states VALUES (?,?,?)', (drone, t, navigation))
+                self.previous_navigation[drone] = navigation
 
 
 def history(path, end=1200):
@@ -92,5 +132,8 @@ def history(path, end=1200):
                 (row['drone'], end))]
             drone['goals'] = [{'t': r['t'], 'goal': json.loads(r['goal'])} for r in db.execute(
                 'SELECT t,goal FROM search_goals WHERE drone=? AND t<=? ORDER BY t', (row['drone'], end))]
+            if 'navigation_states' in tables:
+                drone['navigation'] = [{'t': r['t'], 'state': json.loads(r['state'])} for r in db.execute(
+                    'SELECT t,state FROM navigation_states WHERE drone=? AND t<=? ORDER BY t', (row['drone'], end))]
             drones.append(drone)
     return {'available': True, 'drones': drones}

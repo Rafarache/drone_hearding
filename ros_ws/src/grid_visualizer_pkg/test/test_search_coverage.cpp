@@ -50,6 +50,21 @@ int main()
   assert(!blank.views({0,0},{},free,2,10,2.09).empty());
   assert(a.views({0,0},{},[](SearchPoint) {return true;},2,10,2.09).empty());
 
+  SearchCoverage pasture(0,0,20,19.7,0.5);
+  MapRaster flight(-4,-4,28,27.7,0.5);
+  const SearchPoint outside{-3,9};
+  const auto flight_costs=flight.travel_costs(outside,free);
+  const auto pasture_views=pasture.views(outside,{},free,2,10,2.09,1000,
+    {},{},nullptr,&flight_costs,&flight);
+  assert(flight.index(outside)>=0 && pasture.index(outside)<0);
+  assert(std::isfinite(flight_costs[flight.index({0.5,9})]));
+  assert(std::any_of(pasture_views.begin(),pasture_views.end(),[&](const auto& view) {
+    return view.position.x<0 && pasture.index(view.look_at)>=0;
+  }));
+  assert(pasture.observe({{-4,0},{-0.01,0},{-0.01,20},{-4,20}})==0);
+  assert(pasture.observe({{-4,19.5},{21,19.5},{21,20},{-4,20}})==40);
+  assert(pasture.index({10,19.8})<0);
+
   // Leave one fixed patch unfinished. Its viewing side must follow the
   // approach, including looking inward from the outer side of the field.
   SearchCoverage approach(-30,-30,60,60,.5);

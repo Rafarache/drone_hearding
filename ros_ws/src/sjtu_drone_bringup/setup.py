@@ -15,6 +15,7 @@ setup(
         (os.path.join('share', package_name, "launch"), glob('launch/*launch.[pxy][yma]*')),
         (os.path.join('share', package_name, "rviz"), glob('rviz/*.rviz')),
         (os.path.join('share', package_name, "config"), glob('config/*.yaml') + glob('config/*.xml')),
+        (os.path.join('share', package_name, 'fence'), glob('fence/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -27,6 +28,7 @@ setup(
         'console_scripts': [
             'spawn_drone = sjtu_drone_bringup.spawn_drone:main',
             'spawn_drone_script = sjtu_drone_bringup.spawn_drone_script:main',
+            'spawn_pasture_fence = sjtu_drone_bringup.pasture:spawn_main',
         ],
     },
 )

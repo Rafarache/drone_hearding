@@ -17,6 +17,8 @@ from launch.substitutions import LaunchConfiguration
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch_ros.actions import Node, SetParameter
+from cow_pkg.fence import CLEARANCE_M, MODEL_RADIUS_M
+from sjtu_drone_bringup.pasture import DRONE_PADDING_M, FENCE_THICKNESS_M
 
 
 def _required_element(root, name, source_path):
@@ -189,16 +191,22 @@ def _load_simulation_config(source_path):
     max_x = config['map_center_x'] + config['map_width_m'] / 2.0
     min_y = config['map_center_y'] - config['map_height_m'] / 2.0
     max_y = config['map_center_y'] + config['map_height_m'] / 2.0
+    config['pasture_bounds'] = [min_x, max_x, min_y, max_y]
+    config['flight_bounds'] = [min_x - DRONE_PADDING_M, max_x + DRONE_PADDING_M,
+                               min_y - DRONE_PADDING_M, max_y + DRONE_PADDING_M]
+    inset = FENCE_THICKNESS_M / 2 + MODEL_RADIUS_M + CLEARANCE_M
     if not (min_x <= config['goal_x'] <= max_x and min_y <= config['goal_y'] <= max_y):
         raise ValueError(f'Goal is outside the map in {source_path}')
     for entity_type in ('drones', 'cows'):
+        left, right, bottom, top = config['flight_bounds'] if entity_type == 'drones' else (
+            min_x + inset, max_x - inset, min_y + inset, max_y - inset)
         for index, position in enumerate(config[entity_type]):
             if not (
-                min_x <= position['x'] <= max_x
-                and min_y <= position['y'] <= max_y
+                left <= position['x'] <= right
+                and bottom <= position['y'] <= top
             ):
                 raise ValueError(
-                    f'{entity_type}[{index}] position is outside the map '
+                    f'{entity_type}[{index}] position is outside the valid spawn bounds '
                     f'in {source_path}'
                 )
 
@@ -293,6 +301,29 @@ def _launch_setup(context):
             )
         )
 
+    world_actions = actions
+    actions = []
+    fence_spawner = Node(
+        package='sjtu_drone_bringup',
+        executable='spawn_pasture_fence',
+        parameters=[{'pasture_bounds': config['pasture_bounds'],
+                     'fence_mesh': os.path.join(bringup_share, 'fence', 'fence.dae')}],
+        output='screen',
+    )
+
+    def fence_exit(event, context):
+        if context.is_shutdown:
+            return []
+        if event.returncode == 0:
+            return actions
+        reason = f'Pasture fence failed to spawn ({event.returncode})'
+        return [LogInfo(msg=reason), EmitEvent(event=Shutdown(reason=reason))]
+
+    world_actions.extend([
+        RegisterEventHandler(OnProcessExit(target_action=fence_spawner, on_exit=fence_exit)),
+        fence_spawner,
+    ])
+
     cow_model_folder = 'turtlebot3_burger'
     cow_model_path = os.path.join(
         get_package_share_directory('cow_pkg'),
@@ -350,6 +381,8 @@ def _launch_setup(context):
         'drone_approach_radius': config['drone_approach_radius'],
         'push_point_margin': config['push_point_margin'],
         'config_file': overrides['cow_config_file'],
+        'pasture_bounds': config['pasture_bounds'],
+        'fence_half_thickness': FENCE_THICKNESS_M / 2,
     }
     actions.append(
         Node(
@@ -374,6 +407,7 @@ def _launch_setup(context):
                     **({'show_annotated_camera': False, 'show_realtime_track_plot': False}
                        if unattended and not live_visualizations else {}),
                     'cow_positions_topic': config['cow_positions_topic'],
+                    'pasture_bounds': config['pasture_bounds'],
                     **{key: config[key] for key in ('search_near_m', 'search_far_m', 'search_fov_rad',
                                                    'search_observation_period_s')},
                 }
@@ -416,6 +450,7 @@ def _launch_setup(context):
                         'model_ns': namespace,
                         'drone_control_config_file': overrides['drone_control_config_file'],
                         'vehicle_config_file': overrides['vehicle_config_file'],
+                        'flight_bounds': ' '.join(map(str, config['flight_bounds'])),
                     }.items(),
                 ),
                 Node(
@@ -436,6 +471,7 @@ def _launch_setup(context):
                             'global_map_center_y': config['map_center_y'],
                             'global_map_width': config['map_width_m'],
                             'global_map_height': config['map_height_m'],
+                            'flight_padding_m': DRONE_PADDING_M,
                             'drone_namespace_prefix': namespace_prefix,
                             'cow_positions_topic':
                                 config['cow_positions_topic'],
@@ -463,8 +499,8 @@ def _launch_setup(context):
                 reason = f'Critical simulation process exited ({event.returncode}): {command}'
                 return [LogInfo(msg=reason), EmitEvent(event=Shutdown(reason=reason))]
             return []
-        actions.insert(0, RegisterEventHandler(OnProcessExit(on_exit=critical_exit)))
-    return actions
+        world_actions.insert(0, RegisterEventHandler(OnProcessExit(on_exit=critical_exit)))
+    return world_actions
 
 
 def generate_launch_description():

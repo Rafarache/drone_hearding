@@ -1,6 +1,7 @@
 """Shared website and CLI experiment contracts."""
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sjtu_drone_bringup.pasture import DRONE_PADDING_M
 
 Number = Annotated[float, Field(allow_inf_nan=False)]
 Positive = Annotated[float, Field(gt=0, allow_inf_nan=False)]
@@ -96,11 +97,15 @@ class Scenario(Model):
     duration_s: Annotated[float, Field(gt=0, le=1200, allow_inf_nan=False)] = 1200
 
     @model_validator(mode='after')
-    def positions_inside_map(self):
-        for point in [self.goal, *self.drones, *self.cows]:
+    def positions_inside_bounds(self):
+        for point in [self.goal, *self.cows]:
             if (abs(point.x - self.map.center_x) > self.map.width_m / 2 or
                     abs(point.y - self.map.center_y) > self.map.height_m / 2):
-                raise ValueError('All starting positions and the goal must be inside the map')
+                raise ValueError('Cow starting positions and the goal must be inside the pasture')
+        for drone in self.drones:
+            if (abs(drone.x - self.map.center_x) > self.map.width_m / 2 + DRONE_PADDING_M or
+                    abs(drone.y - self.map.center_y) > self.map.height_m / 2 + DRONE_PADDING_M):
+                raise ValueError('Drone starting positions must be inside the padded flight area')
         if any(p.z < 0 for p in self.cows):
             raise ValueError('Cow starting height must be nonnegative')
         return self

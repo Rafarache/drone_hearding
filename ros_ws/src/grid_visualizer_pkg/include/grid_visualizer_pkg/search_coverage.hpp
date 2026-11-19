@@ -77,32 +77,93 @@ struct ObservationBox
   }
 };
 
-// Independent, permanent observation memory. No ROS or navigation-grid ownership.
-class SearchCoverage
+// A rectangular lattice for flight costs or observation cells.
+class MapRaster
+{
+public:
+  MapRaster(double min_x, double min_y, double width, double height, double cell)
+  : min_x_(min_x), min_y_(min_y), max_x_(min_x+width), max_y_(min_y+height), cell_(cell),
+    cols_(static_cast<int>(std::ceil(width/cell))),
+    rows_(static_cast<int>(std::ceil(height/cell))) {}
+
+  SearchPoint point(int index) const
+  {
+    const double x = min_x_ + (index % cols_) * cell_;
+    const double y = min_y_ + (index / cols_) * cell_;
+    return {(x + std::min(max_x_, x + cell_)) / 2,
+      (y + std::min(max_y_, y + cell_)) / 2};
+  }
+
+  int index(SearchPoint p) const
+  {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
+      p.x < min_x_ || p.x > max_x_ || p.y < min_y_ || p.y > max_y_)
+    {
+      return -1;
+    }
+    const int c = std::min(cols_ - 1, static_cast<int>(std::floor((p.x-min_x_)/cell_)));
+    const int r = std::min(rows_ - 1, static_cast<int>(std::floor((p.y-min_y_)/cell_)));
+    return r * cols_ + c;
+  }
+
+  int rows() const {return rows_;}
+  int cols() const {return cols_;}
+  std::size_t size() const {return static_cast<std::size_t>(cols_) * rows_;}
+  double border_depth(SearchPoint p) const
+  {return std::min({p.x-min_x_, max_x_-p.x, p.y-min_y_, max_y_-p.y});}
+
+  std::vector<double> travel_costs(SearchPoint drone,
+    const std::function<bool(SearchPoint)>& blocked) const
+  {
+    // One global wavefront per planning update; disallow diagonal corner cutting.
+    std::vector<uint8_t> free(size());
+    for (int i=0; i<static_cast<int>(free.size()); ++i) {free[i]=!blocked(point(i));}
+    int start=index(drone);
+    if (start<0) {return std::vector<double>(size(), std::numeric_limits<double>::infinity());}
+    free[start]=1;
+    const double inf=std::numeric_limits<double>::infinity();
+    std::vector<double> costs(size(),inf);
+    using Entry=std::pair<double,int>;
+    std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue;
+    costs[start]=0; queue.emplace(0,start);
+    while (!queue.empty()) {
+      auto [cost,i]=queue.top(); queue.pop();
+      if (cost>costs[i]) {continue;}
+      neighbors(i,[&](int j,int dr,int dc) {
+        if (!free[j] || (dr && dc && (!free[i+dr*cols_] || !free[i+dc]))) {return;}
+        double next=cost+cell_*(dr && dc ? 1.4142135623730951:1.0);
+        if (next<costs[j]) {costs[j]=next; queue.emplace(next,j);}
+      });
+    }
+    return costs;
+  }
+
+protected:
+  template<typename F> void neighbors(int i,F f) const
+  {
+    int r=i/cols_,c=i%cols_;
+    for (int dr=-1; dr<=1; ++dr) {for (int dc=-1; dc<=1; ++dc) {
+      if ((dr || dc) && r+dr>=0 && r+dr<rows_ && c+dc>=0 && c+dc<cols_) {
+        f(i+dr*cols_+dc,dr,dc);
+      }
+    }}
+  }
+  double min_x_,min_y_,max_x_,max_y_,cell_;
+  int cols_,rows_;
+};
+
+// Permanent observation memory for the pasture only.
+class SearchCoverage : public MapRaster
 {
 public:
   SearchCoverage(double min_x, double min_y, double width, double height, double cell)
-  : min_x_(min_x), min_y_(min_y), max_x_(min_x+width), max_y_(min_y+height), cell_(cell),
-    cols_(static_cast<int>(std::ceil(width/cell))),
-    rows_(static_cast<int>(std::ceil(height/cell))), seen_(cols_*rows_, 0) {}
+  : MapRaster(min_x, min_y, width, height, cell), seen_(size(), 0) {}
 
-  SearchPoint point(int index) const
-  {return {min_x_+(index%cols_+0.5)*cell_, min_y_+(index/cols_+0.5)*cell_};}
-  int index(SearchPoint p) const
-  {
-    int c=static_cast<int>(std::floor((p.x-min_x_)/cell_));
-    int r=static_cast<int>(std::floor((p.y-min_y_)/cell_));
-    return c>=0 && c<cols_ && r>=0 && r<rows_ ? r*cols_+c : -1;
-  }
   bool seen(SearchPoint p) const {int i=index(p); return i>=0 && seen_[i];}
-  int rows() const {return rows_;}
-  int cols() const {return cols_;}
   bool seen_cell(int row, int col) const
   {return row>=0 && row<rows_ && col>=0 && col<cols_ && seen_[row*cols_+col];}
   std::size_t count() const {return count_;}
   double fraction() const {return static_cast<double>(count_)/seen_.size();}
-  double border_depth(SearchPoint p) const
-  {return std::min({p.x-min_x_, max_x_-p.x, p.y-min_y_, max_y_-p.y});}
 
   static bool inside(SearchPoint p, const std::vector<SearchPoint>& polygon)
   {
@@ -208,30 +269,15 @@ public:
     const std::function<bool(SearchPoint)>& blocked,
     double near, double far, double fov, int max_views=12,
     const std::function<bool(SearchPoint)>& retired={},
-    const SearchSelectionSettings& settings={}, const SearchPoint* travel_direction=nullptr) const
+    const SearchSelectionSettings& settings={}, const SearchPoint* travel_direction=nullptr,
+    const std::vector<double>* shared_costs=nullptr, const MapRaster* flight_grid=nullptr) const
   {
     settings.validate();
     if (count_==seen_.size() || max_views<=0) {return {};}
-    // One global wavefront per planning update; disallow diagonal corner cutting.
-    std::vector<uint8_t> free(seen_.size());
-    for (int i=0; i<static_cast<int>(free.size()); ++i) {free[i]=!blocked(point(i));}
-    int start=index(drone);
-    if (start<0) {return {};}
-    free[start]=1;
-    const double inf=std::numeric_limits<double>::infinity();
-    std::vector<double> costs(seen_.size(),inf);
-    using Entry=std::pair<double,int>;
-    std::priority_queue<Entry,std::vector<Entry>,std::greater<Entry>> queue;
-    costs[start]=0; queue.emplace(0,start);
-    while (!queue.empty()) {
-      auto [cost,i]=queue.top(); queue.pop();
-      if (cost>costs[i]) {continue;}
-      neighbors(i,[&](int j,int dr,int dc) {
-        if (!free[j] || (dr && dc && (!free[i+dr*cols_] || !free[i+dc]))) {return;}
-        double next=cost+cell_*(dr && dc ? 1.4142135623730951:1.0);
-        if (next<costs[j]) {costs[j]=next; queue.emplace(next,j);}
-      });
-    }
+    const auto& flight = flight_grid ? *flight_grid : *this;
+    const auto owned_costs = shared_costs ? std::vector<double>{} : flight.travel_costs(drone, blocked);
+    const auto& costs = shared_costs ? *shared_costs : owned_costs;
+    if(costs.size()!=flight.size()) {throw std::invalid_argument("Travel field dimensions differ from flight grid");}
     // Cache the fixed patch bounds, not a border-facing camera position.
     // A viewpoint is chosen from this drone's approach side at selection time;
     // the node then retains it until the patch is covered or invalidated.
@@ -258,7 +304,7 @@ public:
       auto choose_view=[&](double heading) {
         const double cosine=std::cos(heading),sine=std::sin(heading);
         SearchPoint candidate{target.x-offset*cosine,target.y-offset*sine};
-        const int candidate_index=index(candidate);
+        const int candidate_index=flight.index(candidate);
         if(candidate_index<0 || blocked(candidate) || (retired && retired(candidate)) ||
           !std::isfinite(costs[candidate_index])) {return false;}
         // Verify all four physical patch corners with the same 0.5 m margin
@@ -290,7 +336,7 @@ public:
       }
       if(j<0) {continue;}
       double cost=costs[j]/cell_ + settings.wall_weight *
-        std::min(border_depth(view)/cell_,settings.wall_cap_cells);
+        std::min(flight.border_depth(view)/cell_,settings.wall_cap_cells);
       for(auto peer:peers) {
         cost+=settings.peer_weight *
           std::max(0.0,settings.peer_radius_cells-distance(view,peer)/cell_);
@@ -321,17 +367,6 @@ private:
     auto r=[&](double y) {return static_cast<int>(std::floor(std::clamp((y-min_y_)/cell_,0.0,double(rows_-1))));};
     return {c(x0),r(y0),c(x1),r(y1)};
   }
-  template<typename F> void neighbors(int i,F f) const
-  {
-    int r=i/cols_,c=i%cols_;
-    for (int dr=-1; dr<=1; ++dr) {for (int dc=-1; dc<=1; ++dc) {
-      if ((dr || dc) && r+dr>=0 && r+dr<rows_ && c+dc>=0 && c+dc<cols_) {
-        f(i+dr*cols_+dc,dr,dc);
-      }
-    }}
-  }
-  double min_x_,min_y_,max_x_,max_y_,cell_;
-  int cols_,rows_;
   std::vector<uint8_t> seen_;
   std::size_t count_{0};
   struct Patch {SearchPoint center;double half_width,half_height;};

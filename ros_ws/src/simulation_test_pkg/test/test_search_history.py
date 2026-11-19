@@ -64,3 +64,31 @@ def test_rejected_optional_states_preserve_permanent_memory(tmp_path, manifest):
     assert history(path)['drones'][0]['cells'] == [[1, 0]]
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM events WHERE type='search_rejected'").fetchone()[0] == 4
+
+
+def test_navigation_targets_are_recorded_without_future_leakage(tmp_path):
+    from simulation_test_pkg.search import SearchHistory, normalize_state
+    path = tmp_path / 'targets.sqlite3'
+    db = sqlite3.connect(path)
+    recorder = SearchHistory(db)
+    initial = normalize_state(state(100, [1]))
+    recorder.record('drone0', 0, initial)
+    navigation = {'active': 'cow', 'search': goal(3),
+                  'cow': {'position': [8, 0], 'cow': [4, 0], 'score': .2},
+                  'camera': {'position': [4, 0], 'reason': 'active_cow'}}
+    second = dict(state(102, [1]), navigation=navigation)
+    recorder.record('drone0', 2, normalize_state(second))
+    db.commit()
+    assert history(path, 1)['drones'][0]['navigation'] == []
+    assert history(path, 2)['drones'][0]['navigation'] == [{'t': 2, 'state': navigation}]
+    db.close()
+
+
+def test_navigation_rejects_invalid_optional_targets():
+    import pytest
+    from simulation_test_pkg.search import normalize_state
+    for score in (-1, float('nan'), float('inf')):
+        message = dict(state(100, []), navigation={'active': 'cow', 'search': None,
+            'cow': {'position': [8, 0], 'cow': [4, 0], 'score': score}})
+        with pytest.raises(ValueError):
+            normalize_state(message)

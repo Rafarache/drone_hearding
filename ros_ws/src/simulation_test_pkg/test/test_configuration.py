@@ -75,6 +75,18 @@ def test_default_radii_and_legacy_scenario_compatibility():
         Goal(x=0, y=0, radius_m=None)
 
 
+def test_scenario_accepts_drone_start_in_padding_but_not_beyond_it():
+    import pytest
+    from pydantic import ValidationError
+
+    scenario = defaults(sources()).model_dump()
+    scenario['drones'][0]['x'] = 24.0
+    assert Scenario.model_validate(scenario).drones[0].x == 24.0
+    scenario['drones'][0]['x'] = 24.01
+    with pytest.raises(ValidationError, match='padded flight area'):
+        Scenario.model_validate(scenario)
+
+
 def test_independent_radius_validation():
     import pytest
     from pydantic import ValidationError

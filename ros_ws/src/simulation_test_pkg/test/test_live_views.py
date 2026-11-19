@@ -29,6 +29,7 @@ def test_viewer_lifecycle_and_parameter_acknowledgments(tmp_path, manifest, monk
     atomic_json(tmp_path/'live_request.json',{'revision':'on','settings':Visualizations(gazebo=True,rviz=True,occupancy=True).model_dump()})
     views.tick();views.tick()
     assert len(spawned)==2 and all(p.poll() is None for p in spawned)
+    assert "hidden virtual display" in views.errors["display"]
     gazebo = next(p for p in spawned if p.command[0] == 'gzclient')
     assert gazebo.environment['GAZEBO_MODEL_DATABASE_URI'].startswith('file://')
     assert '--verbose' in gazebo.command

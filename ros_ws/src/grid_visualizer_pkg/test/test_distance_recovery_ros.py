@@ -6,6 +6,8 @@ import re
 import subprocess
 import time
 
+import pytest
+
 from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import Point32, PolygonStamped, Pose, PoseArray
 import rclpy
@@ -91,7 +93,9 @@ def test_retained_recovery_handoff_clock_and_stop(tmp_path):
         assert match, text
         selected_x, selected_y = map(float, match.groups())
         assert commands and any(math.hypot(p.position.x, p.position.y) > .1 for p in commands)
-        assert focuses and abs(focuses[-1].position.x) < 1e-6 and abs(focuses[-1].position.y) < 1e-6
+        # Attention follows the retained cow, rather than the center of both cows.
+        assert focuses and abs(focuses[-1].position.x) < 1e-6
+        assert focuses[-1].position.y == pytest.approx(math.copysign(8., selected_y))
         # Move at 0.4 m/s, requiring the real node to qualify stable progress.
         for _ in range(20):
             length = math.hypot(selected_x-x, selected_y-y)

@@ -62,7 +62,8 @@ class LocalRepeller(PeopleRepeller):
         drones = [(p.position.x, p.position.y) for name, p in self.drone_pos_dir.items()
                   if 0 <= now-self.drone_times.get(name, -math.inf) <= 1]
         diagnostics = {} if now-self.last_diagnostic >= 5 else None
-        result = commands(states, drones, self.config, self.local_config, self.previous, dt, diagnostics)
+        result = commands(states, drones, self.config, self.local_config, self.previous, dt,
+                          diagnostics, fence=self.fence)
         if diagnostics is not None:
             self.last_diagnostic = now
             for name, detail in diagnostics.items():

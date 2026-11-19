@@ -42,6 +42,7 @@ class StartLabTests(unittest.TestCase):
         (self.root / 'scripts').mkdir()
         (self.root / 'bin').mkdir()
         shutil.copyfile(ROOT / 'start_lab.sh', self.root / 'start_lab.sh')
+        shutil.copyfile(ROOT / 'scripts/lab_display.py', self.root / 'scripts/lab_display.py')
         for path, content in ((self.root / 'bin/docker', DOCKER),
                               (self.root / 'scripts/test_lab.sh', LAB),
                               (self.root / 'bin/npm', '#!/bin/sh\nexit 0\n'),

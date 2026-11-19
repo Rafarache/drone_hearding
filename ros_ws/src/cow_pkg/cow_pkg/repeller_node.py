@@ -8,6 +8,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from rclpy.node import Node
 
 from cow_pkg.config import load_cow_config
+from cow_pkg.fence import Fence, MODEL_RADIUS_M
 from cow_pkg.interaction import cow_interaction_vector
 from cow_pkg.motion import force_to_velocity
 
@@ -23,6 +24,9 @@ class PeopleRepeller(Node):
                        durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.config = load_cow_config(
             self.declare_parameter('config_file', '').value or None)
+        bounds = self.declare_parameter('pasture_bounds', [0.0] * 4).value
+        thickness = self.declare_parameter('fence_half_thickness', 0.0).value
+        self.fence = Fence(bounds, thickness) if any(bounds) else None
         self.drone_namespace_prefix = str(
             self.declare_parameter('drone_namespace_prefix', '').value
         )
@@ -63,6 +67,7 @@ class PeopleRepeller(Node):
 
         self.cows_dict = None
         self.cow_yaw_rates = {}
+        self.cow_speeds = {}
 
         minimum_sensing_radius = (
             self.drone_approach_radius + self.push_point_margin
@@ -191,11 +196,22 @@ class PeopleRepeller(Node):
                 force_y += cow_force_y
 
             yaw = self.quaternion_to_yaw(value.orientation)
+            if self.fence:
+                dt, braking = self.config.control_period_seconds, 0.5
+                force_x, force_y = self.fence.steer(
+                    key, px, py, MODEL_RADIUS_M, force_x, force_y,
+                    self.config.full_speed_force, self.cow_speeds.get(key, 0.0), dt, braking)
             twist = Twist()
             twist.linear.x, twist.angular.z = force_to_velocity(
                 force_x, force_y, yaw, self.config,
                 yaw_rate=self.cow_yaw_rates.get(key, 0.0),
             )
+            if self.fence:
+                for scale in (1.0, 0.5, 0.0):
+                    candidate = twist.linear.x * scale, twist.angular.z
+                    if self.fence.permits(px, py, yaw, MODEL_RADIUS_M, candidate, dt, braking):
+                        twist.linear.x = candidate[0]
+                        break
             publisher.publish(twist)
 
     def drone_callback(self, msg, namespace):
@@ -204,6 +220,7 @@ class PeopleRepeller(Node):
     def models_callback(self, msg):
         dictionary = {}
         yaw_rates = {}
+        speeds = {}
 
         for index, name in enumerate(msg.name):
             if name not in self.publishers_dict or index >= len(msg.pose):
@@ -213,9 +230,13 @@ class PeopleRepeller(Node):
                 continue
             dictionary[name] = msg.pose[index]
             yaw_rates[name] = msg.twist[index].angular.z if index < len(msg.twist) else 0.0
+            if index < len(msg.twist):
+                velocity = msg.twist[index].linear
+                speeds[name] = math.hypot(velocity.x, velocity.y)
 
         self.cows_dict = dictionary
         self.cow_yaw_rates = yaw_rates
+        self.cow_speeds = speeds
 
 
 def main(args=None):

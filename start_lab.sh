@@ -48,6 +48,10 @@ if ! docker info >/dev/null; then
   exit 1
 fi
 
+# Desktop sessions rotate their authorization cookie. Refresh even when reusing
+# an existing container or an already-running lab server.
+python3 "$lab_repo_dir/scripts/lab_display.py" "$lab_workspace" || true
+
 if lab_inspection="$(docker container inspect "$lab_container" 2>/dev/null)"; then
   # Refuse to build into a similarly named container belonging to another checkout.
   lab_running="$(python3 -c '
@@ -79,12 +83,15 @@ else
   )
   # Use the host display when its authorization cookie is available. Otherwise
   # the lab provisions Xvfb for camera rendering without a desktop session.
-  lab_xauth="${XAUTHORITY:-$HOME/.Xauthority}"
-  if [[ -n "${DISPLAY:-}" && -d /tmp/.X11-unix && -f "$lab_xauth" ]]; then
+  if [[ -d /tmp/.X11-unix ]]; then
     lab_docker_args+=(
       --mount type=bind,source=/tmp/.X11-unix,target=/tmp/.X11-unix,readonly
-      --mount "type=bind,source=$lab_xauth,target=/tmp/lab.xauthority,readonly"
-      --env "DISPLAY=$DISPLAY" --env XAUTHORITY=/tmp/lab.xauthority
+    )
+  fi
+  if [[ -f "$lab_workspace/.lab-display/Xauthority" ]]; then
+    lab_docker_args+=(
+      --mount "type=bind,source=$lab_workspace/.lab-display,target=/tmp/lab-display,readonly"
+      --env "DISPLAY=${DISPLAY:-:0}" --env XAUTHORITY=/tmp/lab-display/Xauthority
     )
   else
     echo 'Using a virtual display for simulation cameras.'

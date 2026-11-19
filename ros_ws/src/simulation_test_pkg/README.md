@@ -277,8 +277,16 @@ inside the browser. The Gazebo viewer uses installed/cached local models and a
 local empty Insert catalog, so startup does not wait for Gazebo's online model
 database. Online catalog browsing is disabled for this experiment viewer.
 Verbose startup diagnostics are saved in `gazebo.log`.
-If the runner has no desktop, it uses a virtual display and
-the panel says so; use the browser's live trajectory/search view in that case.
+The launchers refresh a private desktop authorization file in
+`ros_ws/.lab-display/` even when reusing a running container. The host service
+refreshes it periodically, and new workers read the current display instead of
+Docker's original login settings. This handles desktop cookie rotation without
+opening X11 access to other users. Run `./start_lab.sh` from the current desktop
+session to refresh credentials after a login change.
+If desktop access is unavailable, the runner uses a virtual display. Requested
+windows then report an error instead of appearing successfully applied. A run
+already using a virtual display must be replaced with a new run after desktop
+access is restored; its existing grid/camera windows cannot move between X servers.
 Enabling extra windows can increase real elapsed time, while the test's
 simulation-time limit stays the same.
 
@@ -304,3 +312,19 @@ tests may be deleted and will not start.
 Validation happens before any deletion, so a selection containing an active or
 missing experiment is rejected as a whole. Data is staged while the catalog
 transaction commits; interrupted transactions are recovered on startup.
+
+
+## Navigation goal markers and camera attention
+
+New runs record both the per-drone search viewpoint and selected cow pushing
+candidate. Enable **Search & cow goals** to see search diamonds and green cow
+pushing squares; a dashed line connects a pushing goal to its tracked cow.
+ACTIVE identifies the single attraction used by navigation. Search patch boxes
+show where observation is intended, and the drone arrow shows actual body yaw.
+The layer controls also report the camera focus reason.
+
+While herding, the camera faces the selected cow; while searching, it faces the
+selected search patch. The camera is fixed to the drone, so turning changes body
+yaw while translation can continue in a different direction. Both candidate
+markers remain visible without adding a second navigation attraction. Historical
+runs without navigation telemetry cannot show unrecorded cow candidates.

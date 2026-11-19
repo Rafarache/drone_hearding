@@ -3,6 +3,7 @@ from dataclasses import dataclass, fields
 import math
 import xml.etree.ElementTree as ET
 
+from .fence import MODEL_RADIUS_M
 from .motion import normalize_angle
 
 
@@ -131,7 +132,7 @@ def swept_gap(a, b, command_a, command_b, dt, config):
     return minimum
 
 
-def commands(states, drones, motion, config, previous, dt, diagnostics=None):
+def commands(states, drones, motion, config, previous, dt, diagnostics=None, fence=None):
     """One synchronous update. Forces are dimensionless; speeds use SI units."""
     if dt <= 0 or not math.isfinite(dt):
         return {name: (0., 0.) for name in states}
@@ -143,6 +144,7 @@ def commands(states, drones, motion, config, previous, dt, diagnostics=None):
     separation = {n: [0., 0.] for n in names}
     nearby = {n: [] for n in names}
     body_radius = math.hypot(config.body_length, config.body_width)/2
+    fence_radius = max(body_radius, MODEL_RADIUS_M)
     # Broad phase covers body extents, reaction travel and relative stopping.
     reach = 2*body_radius + config.clearance + 2*motion.linear_velocity_mps*dt + (2*motion.linear_velocity_mps)**2/(2*config.braking)
     range_sq = max(reach, config.attraction_cutoff, config.following_radius)**2
@@ -203,6 +205,9 @@ def commands(states, drones, motion, config, previous, dt, diagnostics=None):
         ax, ay = capped(ax, ay, config.social_cap)
         sx, sy = capped(*separation[name], config.separation_force)
         fx, fy = fx+ax+sx, fy+ay+sy
+        if fence:
+            fx, fy = fence.steer(name, cow.x, cow.y, fence_radius, fx, fy, 1.0,
+                                 math.hypot(cow.vx, cow.vy), dt, config.braking)
         magnitude = math.hypot(fx, fy)
         forces[name] = magnitude
         linear = angular = 0.
@@ -241,6 +246,10 @@ def commands(states, drones, motion, config, previous, dt, diagnostics=None):
                 linear = direction*min(abs(linear), allowed_closing/toward)
         chosen = (0., 0.)
         def safe(candidate):
+            if fence and not fence.permits(
+                cow.x, cow.y, cow.yaw, fence_radius, candidate, dt, config.braking
+            ):
+                return False
             return all(swept_gap(cow, states[other], candidate, result.get(other, (0., 0.)), dt, config)
                        >= min(config.hard_clearance, gap)-1e-9
                        for other, gap, _, _ in nearby[name])

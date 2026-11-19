@@ -52,6 +52,7 @@ class RepellerForceTests(unittest.TestCase):
         publisher = Mock()
         state = SimpleNamespace(
             config=config,
+            fence=None,
             stopped=False,
             cows_dict={'cow0': pose(0, 0), **cows},
             cow_yaw_rates=yaw_rates or {},

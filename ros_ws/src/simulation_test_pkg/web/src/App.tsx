@@ -52,6 +52,7 @@ import {
 import { MapCanvas } from "./MapCanvas";
 import { SearchControls, useSearchHistory } from "./SearchControls";
 import { searchAtTime } from "./replay";
+import { usePollingResource } from "./usePollingResource";
 import { ViewSettings, LiveControls } from "./LiveControls";
 import { BuildControls } from "./BuildControls";
 const empty: Trajectory = { frames: [], detections: [] };
@@ -203,58 +204,40 @@ function MetricTable({ entities }: { entities: EntityMetric[] }) {
   );
 }
 function useReplay(run: Run, time: number, trail: number) {
-  const [data, setData] = useState<Trajectory>(empty),
-    [overview, setOverview] = useState<Frame[]>([]),
-    [loading, setLoading] = useState(false),
-    [error, setError] = useState("");
   const cache = useRef(new Map<string, Trajectory>());
   const duration = run.simulation_duration_s || 0;
   const start = Math.max(0, Math.floor((time - trail) / 60) * 60),
     end = Math.min(duration, Math.floor(time / 60) * 60 + 61),
     live = !terminal(run.status);
-  useEffect(() => {
-    let active = true;
-    const key = `${run.id}/${start}/${end}`;
-    const saved = cache.current.get(key);
-    if (saved) {
-      setData(saved);
-      return;
-    }
-    setLoading(true);
-    setError("");
-    api<Trajectory>(
-      `/runs/${run.id}/trajectory?start=${start}&end=${Math.max(start, end)}`,
-    )
-      .then((result) => {
-        if (!active) return;
-        if (!live) {
-          cache.current.set(key, result);
-          if (cache.current.size > 30)
-            cache.current.delete(cache.current.keys().next().value!);
-        }
-        setData(result);
-      })
-      .catch((reason) => {
-        if (active) setError(reason.message);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [run.id, start, end, live, duration]);
-  useEffect(() => {
-    let active = true;
-    api<Trajectory>(`/runs/${run.id}/trajectory?stride=10`)
-      .then((result) => {
-        if (active) setOverview(result.frames);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [run.id, run.status, Math.floor(duration / 10)]);
+  const window = `${run.id}/${start}/${Math.floor(time / 60)}/${live ? "live" : end}`;
+  const { data, loading, error } = usePollingResource(
+    window,
+    async (signal) => {
+      const key = `${run.id}/${start}/${end}`;
+      const saved = cache.current.get(key);
+      if (saved && !live) return saved;
+      const result = await api<Trajectory>(
+        `/runs/${run.id}/trajectory?start=${start}&end=${Math.max(start, end)}`,
+        { signal },
+      );
+      if (!live && !signal.aborted) {
+        cache.current.set(key, result);
+        if (cache.current.size > 30)
+          cache.current.delete(cache.current.keys().next().value!);
+      }
+      return result;
+    },
+    empty,
+    live ? 1000 : undefined,
+  );
+  const { data: overviewData } = usePollingResource(
+    `${run.id}/${live ? "live" : "finished"}/overview`,
+    (signal) =>
+      api<Trajectory>(`/runs/${run.id}/trajectory?stride=10`, { signal }),
+    empty,
+    live ? 10000 : undefined,
+  );
+  const overview = overviewData.frames;
   return { data, overview, loading, error };
 }
 function Replay({
@@ -300,10 +283,14 @@ function Replay({
     overview,
     loading,
     error: loadError,
-  } = useReplay(run, time, trail);
+  } = useReplay(run, follow && !terminal(run.status) ? duration : time, trail);
   useEffect(() => {
-    if (follow && !terminal(run.status)) setTime(duration);
-  }, [duration, follow, run.status]);
+    if (follow && !terminal(run.status)) {
+      // Follow the newest received position, rather than seeking beyond a slow
+      // response and hiding every entity as a missing interval.
+      setTime(data.frames.at(-1)?.t ?? duration);
+    }
+  }, [duration, follow, run.status, data.frames]);
   useEffect(() => {
     if (!playing) return;
     let frame: number,
@@ -527,6 +514,10 @@ function Replay({
           )}
         </div>
         <div className="map-legend">
+          <span>
+            <i className="legend-flight-padding" />
+            Fence and 4 m flight padding
+          </span>
           {searchStates.length > 0 && showSearched && (
             <span>
               <i className="legend-searched" />

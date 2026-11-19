@@ -22,6 +22,7 @@
 #include "std_msgs/msg/empty.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "grid_visualizer_pkg/search_coverage.hpp"
+#include "grid_visualizer_pkg/target_selection.hpp"
 #include "grid_visualizer_pkg/goal_quiet_zone.hpp"
 #include "grid_visualizer_pkg/stall_recovery.hpp"
 #include "grid_visualizer_pkg/distance_recovery.hpp"
@@ -48,6 +49,7 @@ struct GridConfig
   bool show_vector_grid{false};
   bool show_coverage_map{false};
   grid_visualizer_pkg::SearchSelectionSettings search_selection;
+  grid_visualizer_pkg::TargetSettings target_selection;
   double stall_window_s{6},stall_motion_m{0.4},recovery_release_m{1};
   grid_visualizer_pkg::RecoverySettings recovery;
   double search_attraction_percent{60.0};
@@ -144,6 +146,19 @@ GridConfig load_grid_config(const std::string& source_path = "")
   {
     throw std::invalid_argument("Search and cow attraction percentages must be nonnegative and sum to 100");
   }
+  for (auto setting : std::vector<std::pair<const char*,double*>>{
+      {"cow_goal_bonus_weight", &config.target_selection.goal_weight},
+      {"cow_goal_bonus_range_m", &config.target_selection.goal_range},
+      {"cow_group_bonus_weight", &config.target_selection.group_weight},
+      {"cow_group_radius_m", &config.target_selection.group_radius},
+      {"cow_group_cap", &config.target_selection.group_cap},
+      {"target_switch_margin", &config.target_selection.switch_margin},
+      {"cow_search_penalty_inner_m", &config.target_selection.cow_search_penalty_inner_m},
+      {"cow_search_penalty_outer_m", &config.target_selection.cow_search_penalty_outer_m},
+      {"cow_search_penalty_max", &config.target_selection.cow_search_penalty_max}}) {
+    if (!storage[setting.first].empty()) {storage[setting.first] >> *setting.second;}
+  }
+  config.target_selection.validate();
   config.stall_window_s=read_required<double>(storage,"stall_window_s");
   config.stall_motion_m=read_required<double>(storage,"stall_motion_m");
   config.recovery_release_m=read_required<double>(storage,"recovery_release_m");
@@ -348,6 +363,10 @@ public:
       "global_map_width", -1.0);
     global_map_height_ = this->declare_parameter<double>(
       "global_map_height", -1.0);
+    const double flight_padding = this->declare_parameter<double>("flight_padding_m", 0.0);
+    if (!std::isfinite(flight_padding) || flight_padding < 0.0) {
+      throw std::invalid_argument("flight_padding_m must be finite and nonnegative");
+    }
     drone_namespace_prefix_ = this->declare_parameter<std::string>(
       "drone_namespace_prefix", "");
     cows_position_topic_ = this->declare_parameter<std::string>(
@@ -361,6 +380,10 @@ public:
     global_map_max_x_ = global_map_center_x_ + global_map_width_ / 2.0;
     global_map_min_y_ = global_map_center_y_ - global_map_height_ / 2.0;
     global_map_max_y_ = global_map_center_y_ + global_map_height_ / 2.0;
+    flight_min_x_ = global_map_min_x_ - flight_padding;
+    flight_max_x_ = global_map_max_x_ + flight_padding;
+    flight_min_y_ = global_map_min_y_ - flight_padding;
+    flight_max_y_ = global_map_max_y_ + flight_padding;
 
     if (total_drones_ <= 0) {
       throw std::invalid_argument("total_drones must be greater than zero");
@@ -402,6 +425,9 @@ public:
       std::string(drone_namespace_prefix_) + std::to_string(drone_index_);
     coverage_ = std::make_unique<grid_visualizer_pkg::SearchCoverage>(
       global_map_min_x_, global_map_min_y_, global_map_width_, global_map_height_, config_.cell_size);
+    flight_grid_ = std::make_unique<grid_visualizer_pkg::MapRaster>(
+      flight_min_x_, flight_min_y_, flight_max_x_ - flight_min_x_,
+      flight_max_y_ - flight_min_y_, config_.cell_size);
     grid_name_ = "grid" + std::to_string(drone_index_);
     occupancy_window_name_ = "Occupancy Grid - " + grid_name_;
     vector_window_name_ = "Vector Movement Grid - " + grid_name_;
@@ -439,13 +465,11 @@ public:
       config_.goal_quiet_radius,
       config_.goal_quiet_duration_seconds,
       config_.goal_radius);
-    RCLCPP_INFO(
-      this->get_logger(),
-      "Cow objective priority: max potential %.2f, minimum spread %.2f m, "
-      "fallback bias %.2f m",
-      config_.max_near_goal_objective_potential,
-      config_.objective_priority_min_spread,
-      config_.objective_priority_fallback_bias);
+    RCLCPP_INFO(get_logger(),
+      "Single target selection: search %.0f%% cow %.0f%% switch margin %.0f%% goal range %.1fm group radius %.1fm",
+      config_.search_attraction_percent,config_.cow_attraction_percent,
+      100*config_.target_selection.switch_margin,config_.target_selection.goal_range,
+      config_.target_selection.group_radius);
     RCLCPP_INFO(
       this->get_logger(),
       "Loaded grid configuration: %s (%d x %d cells, %.2f m/cell)",
@@ -464,7 +488,7 @@ public:
     stop_sub_ = create_subscription<std_msgs::msg::Empty>("/simulation/stop", stop_qos,
       [this](std_msgs::msg::Empty::SharedPtr) {
         stopped_ = true; has_vector_grid_ = false;
-        latest_search_views_.clear();
+        latest_search_views_.clear();selected_target_.reset();
         publish_search_state();
         stall_recovery_.reset(); distance_recovery_.reset(); commanded_movement_={0,0};
       });
@@ -560,7 +584,6 @@ private:
   {
     cv::Point2f global_point;
     double cow_goal_distance{0.0};
-    double boundary_potential{0.0};
     double strength{0.0};
     bool is_search{false};
     cv::Point2f look_at{0,0};
@@ -617,7 +640,10 @@ private:
     const auto& p = *latest_drone_pose_;
     const double yaw = std::atan2(2*(p.orientation.w*p.orientation.z+p.orientation.x*p.orientation.y),
       1-2*(p.orientation.y*p.orientation.y+p.orientation.z*p.orientation.z));
-    for (const auto& view : latest_search_views_) {
+    if(!selected_target_ || !selected_target_->search) {return;}
+    const std::vector<grid_visualizer_pkg::SearchView> active_views{
+      {selected_target_->position,selected_target_->look_at,selected_target_->score}};
+    for (const auto& view : active_views) {
       if (grid_visualizer_pkg::distance({p.position.x,p.position.y},view.position) > 0.75) {continue;}
       const double heading = std::atan2(view.look_at.y-p.position.y,view.look_at.x-p.position.x);
       if (std::abs(grid_visualizer_pkg::angle_difference(heading,yaw)) > 0.15) {continue;}
@@ -740,16 +766,16 @@ private:
   {
     const double valid_min_x = std::max(
       static_cast<double>(grid_center.x) - config_.local_objective_half_extent,
-      global_map_min_x_);
+      flight_min_x_);
     const double valid_max_x = std::min(
       static_cast<double>(grid_center.x) + config_.local_objective_half_extent,
-      global_map_max_x_);
+      flight_max_x_);
     const double valid_min_y = std::max(
       static_cast<double>(grid_center.y) - config_.local_objective_half_extent,
-      global_map_min_y_);
+      flight_min_y_);
     const double valid_max_y = std::min(
       static_cast<double>(grid_center.y) + config_.local_objective_half_extent,
-      global_map_max_y_);
+      flight_max_y_);
 
     if (
       valid_min_x > valid_max_x ||
@@ -961,8 +987,6 @@ private:
     geometry_msgs::msg::Pose::SharedPtr drone_pose;
     geometry_msgs::msg::PoseArray::SharedPtr cows;
     std::vector<geometry_msgs::msg::Pose::SharedPtr> peer_drone_poses;
-    cv::Point2f remembered_primary_push_objective;
-    bool has_remembered_primary_push_objective = false;
     bool has_drone = false;
     bool has_cows = false;
 
@@ -971,10 +995,6 @@ private:
       drone_pose = latest_drone_pose_;
       cows = latest_cows_;
       peer_drone_poses = latest_peer_drone_poses_;
-      remembered_primary_push_objective =
-        latest_primary_push_objective_;
-      has_remembered_primary_push_objective =
-        has_primary_push_objective_;
       has_drone = received_drone_;
       has_cows = received_cows_;
     }
@@ -1028,8 +1048,8 @@ private:
       config_.grid_size, config_.grid_size, CV_64F, cv::Scalar(0.0));
     std::vector<PushObjective> current_push_objectives;
 
-    // The local perimeter closes the relaxation problem. Cells whose global
-    // centers lie outside the finite map are also unavailable.
+    // The local perimeter closes the relaxation problem. Flight cells outside
+    // the pasture remain usable without storing coverage there.
     for (int row = 0; row < config_.grid_size; ++row) {
       for (int col = 0; col < config_.grid_size; ++col) {
         const cv::Point2f global_cell =
@@ -1042,7 +1062,7 @@ private:
           col == config_.grid_size - 1;
         if (
           is_local_perimeter ||
-          !is_inside_global_map(global_cell.x, global_cell.y))
+          flight_grid_->index({global_cell.x, global_cell.y}) < 0)
         {
           grid[row][col] = EXCLUSION;
           potential_grid.at<double>(row, col) = config_.boundary_potential;
@@ -1155,142 +1175,17 @@ private:
       }
     }
 
-    cv::Point2f current_primary_push_objective;
-    bool has_current_primary_push_objective = false;
-    if (!current_push_objectives.empty()) {
-      const auto distance_limits = std::minmax_element(
-        current_push_objectives.begin(),
-        current_push_objectives.end(),
-        [this](const PushObjective& lhs, const PushObjective& rhs) {
-          return lhs.cow_goal_distance < rhs.cow_goal_distance;
-        });
-      const double minimum_goal_distance =
-        distance_limits.first->cow_goal_distance;
-      const double maximum_goal_distance =
-        distance_limits.second->cow_goal_distance;
-      const double normalization_span = std::max(
-        maximum_goal_distance - minimum_goal_distance,
-        config_.objective_priority_min_spread);
-
-      // Select a deterministic lagging cow, then retain that choice while it
-      // stays within the switch margin of the furthest cow. This prevents
-      // equal left/right objectives from exchanging priority every frame.
-      std::size_t primary_index = 0;
-      for (std::size_t index = 1;
-        index < current_push_objectives.size();
-        ++index)
-      {
-        const auto& candidate = current_push_objectives[index];
-        const auto& selected = current_push_objectives[primary_index];
-        const bool candidate_is_farther =
-          candidate.cow_goal_distance >
-          selected.cow_goal_distance + config_.potential_descent_epsilon;
-        const bool equal_distance_with_stable_order =
-          std::abs(
-            candidate.cow_goal_distance -
-            selected.cow_goal_distance) <= config_.potential_descent_epsilon &&
-          (
-            candidate.global_point.x < selected.global_point.x ||
-            (
-              candidate.global_point.x == selected.global_point.x &&
-              candidate.global_point.y < selected.global_point.y));
-        if (candidate_is_farther || equal_distance_with_stable_order) {
-          primary_index = index;
-        }
-      }
-
-      if (has_remembered_primary_push_objective) {
-        double nearest_distance =
-          config_.primary_objective_association_radius;
-        std::size_t associated_index = current_push_objectives.size();
-        for (std::size_t index = 0;
-          index < current_push_objectives.size();
-          ++index)
-        {
-          const auto& objective = current_push_objectives[index];
-          const double distance = std::hypot(
-            objective.global_point.x -
-              remembered_primary_push_objective.x,
-            objective.global_point.y -
-              remembered_primary_push_objective.y);
-          if (distance <= nearest_distance) {
-            nearest_distance = distance;
-            associated_index = index;
-          }
-        }
-
-        if (
-          associated_index < current_push_objectives.size() &&
-          current_push_objectives[associated_index].cow_goal_distance >=
-            maximum_goal_distance - config_.primary_objective_switch_margin)
-        {
-          primary_index = associated_index;
-        }
-      }
-
-      for (std::size_t index = 0;
-        index < current_push_objectives.size();
-        ++index)
-      {
-        auto& objective = current_push_objectives[index];
-        const double normalized_priority = std::clamp(
-          (maximum_goal_distance - objective.cow_goal_distance) /
-          normalization_span,
-          0.0,
-          1.0);
-        objective.boundary_potential =
-          config_.max_near_goal_objective_potential *
-          std::pow(
-            normalized_priority,
-            config_.objective_priority_curve_exponent);
-
-        if (index == primary_index) {
-          objective.boundary_potential = 0.0;
-        } else if (
-          objective.cow_goal_distance >=
-            maximum_goal_distance - config_.primary_objective_switch_margin)
-        {
-          objective.boundary_potential =
-            config_.max_near_goal_objective_potential;
-        }
-      }
-
-      current_primary_push_objective =
-        current_push_objectives[primary_index].global_point;
-      has_current_primary_push_objective = true;
-
-      // Reserve the best clipped/free cells for lagging cows when multiple
-      // objectives project to the same part of the moving local grid.
-      std::sort(
-        current_push_objectives.begin(),
-        current_push_objectives.end(),
-        [this](const PushObjective& lhs, const PushObjective& rhs) {
-          if (
-            std::abs(lhs.cow_goal_distance - rhs.cow_goal_distance) >
-            config_.potential_descent_epsilon)
-          {
-            return lhs.cow_goal_distance > rhs.cow_goal_distance;
-          }
-          if (
-            std::abs(lhs.global_point.x - rhs.global_point.x) >
-            config_.potential_descent_epsilon)
-          {
-            return lhs.global_point.x < rhs.global_point.x;
-          }
-          return lhs.global_point.y < rhs.global_point.y;
-        });
-    }
-
     // Search and pushing coexist: build positive scores for both groups.
     std::vector<grid_visualizer_pkg::SearchPoint> peers, cow_locations;
-    for (const auto& peer : peer_drone_poses) {
-      if (peer) {peers.push_back({peer->position.x, peer->position.y});}
+    for (int i=0;i<static_cast<int>(peer_drone_poses.size());++i) {
+      const auto& peer=peer_drone_poses[i];
+      if (i!=drone_index_ && peer) {peers.push_back({peer->position.x, peer->position.y});}
     }
     if (cows) {for (const auto& cow : cows->poses) {
       cow_locations.push_back({cow.position.x, cow.position.y});
     }}
     auto blocked = [&](grid_visualizer_pkg::SearchPoint p) {
-      if (!is_inside_global_map(p.x, p.y)) {return true;}
+      if (flight_grid_->index(p) < 0) {return true;}
       for (auto cow : cow_locations) {
         if (grid_visualizer_pkg::distance(p, cow) <= cow_exclusion_radius_) {return true;}
       }
@@ -1304,87 +1199,97 @@ private:
       [sim_now](const auto& failure) {return sim_now >= failure.second;}), failed_views_.end());
     auto retired = [&](auto p) {return std::any_of(failed_views_.begin(), failed_views_.end(),
       [&](const auto& failure) {return grid_visualizer_pkg::distance(p,failure.first)<config_.cell_size;});};
-    // Keep local obstacle/field updates at 5 Hz; global destination selection is
-    // much more expensive and only needs to run at the observation cadence.
-    if (has_own_observation_ && (latest_search_views_.empty() || !search_plan_initialized_ || sim_now < last_search_plan_ ||
-      sim_now-last_search_plan_ >= search_planning_period_)) {
-      if (latest_search_views_.empty() || blocked(latest_search_views_.front().position) ||
-        retired(latest_search_views_.front().position) || coverage_->patch_remaining(
-          latest_search_views_.front().look_at,search_near_,search_far_,search_fov_)==0) {
-        const double yaw=std::atan2(2*(drone_pose->orientation.w*drone_pose->orientation.z+
-          drone_pose->orientation.x*drone_pose->orientation.y),
-          1-2*(drone_pose->orientation.y*drone_pose->orientation.y+
-          drone_pose->orientation.z*drone_pose->orientation.z));
-        const grid_visualizer_pkg::SearchPoint direction=startup_heading_pending_ ?
-          startup_direction_ : grid_visualizer_pkg::SearchPoint{std::cos(yaw),std::sin(yaw)};
-        latest_search_views_ = coverage_->views(
-        {grid_center.x, grid_center.y}, peers, blocked, search_near_, search_far_, search_fov_,
-        1, retired, config_.search_selection, &direction);
-        if(!latest_search_views_.empty()) {
-          const auto& view=latest_search_views_.front();
-          RCLCPP_INFO(get_logger(),
-            "search viewpoint: patch=(%.2f,%.2f) attraction=(%.2f,%.2f) from=(%.2f,%.2f)",
-            view.look_at.x,view.look_at.y,view.position.x,view.position.y,grid_center.x,grid_center.y);
+    const bool planning_due=!search_plan_initialized_ || sim_now<last_search_plan_ ||
+      sim_now-last_search_plan_>=search_planning_period_;
+    // Reuse the wavefront while its start cell and obstacle snapshot are unchanged.
+    auto same_points=[](const auto& a,const auto& b) {
+      if(a.size()!=b.size()) {return false;}
+      for(std::size_t i=0;i<a.size();++i) {
+        if(a[i].x!=b[i].x || a[i].y!=b[i].y) {return false;}
+      }
+      return true;
+    };
+    const int start_cell=flight_grid_->index({grid_center.x,grid_center.y});
+    if(planning_due || cached_travel_costs_.empty() || start_cell!=travel_start_cell_ ||
+      !same_points(peers,travel_peers_) || !same_points(cow_locations,travel_cows_)) {
+      cached_travel_costs_=flight_grid_->travel_costs({grid_center.x,grid_center.y},blocked);
+      travel_start_cell_=start_cell;travel_peers_=peers;travel_cows_=cow_locations;
+    }
+    const auto& costs=cached_travel_costs_;
+    if(has_own_observation_ && (planning_due || latest_search_views_.empty())) {
+      const double yaw=std::atan2(2*(drone_pose->orientation.w*drone_pose->orientation.z+
+        drone_pose->orientation.x*drone_pose->orientation.y),
+        1-2*(drone_pose->orientation.y*drone_pose->orientation.y+drone_pose->orientation.z*drone_pose->orientation.z));
+      const grid_visualizer_pkg::SearchPoint direction=startup_heading_pending_ ? startup_direction_ :
+        grid_visualizer_pkg::SearchPoint{std::cos(yaw),std::sin(yaw)};
+      latest_search_views_=coverage_->views({grid_center.x,grid_center.y},peers,blocked,
+        search_near_,search_far_,search_fov_,std::numeric_limits<int>::max(),retired,
+        config_.search_selection,&direction,&costs,flight_grid_.get());
+      // Preserve the committed camera geometry for an active search patch.
+      if(selected_target_ && selected_target_->search) {
+        for(auto& view:latest_search_views_) {
+          if(coverage_->index(view.look_at)==selected_target_->patch) {
+            view.position=selected_target_->position;
+          }
         }
       }
-      last_search_plan_ = sim_now;
-      search_plan_initialized_ = true;
+      last_search_plan_=sim_now;search_plan_initialized_=true;
     }
-    auto search_views = latest_search_views_;
-    // Moving cows/peers and newly covered/retired targets invalidate cached
-    // destinations immediately, without waiting for the next global plan.
-    search_views.erase(std::remove_if(search_views.begin(), search_views.end(),
+    latest_search_views_.erase(std::remove_if(latest_search_views_.begin(),latest_search_views_.end(),
       [&](const auto& view) {
-        return blocked(view.position) || retired(view.position) || coverage_->patch_remaining(view.look_at,search_near_,search_far_,search_fov_)==0;
-      }), search_views.end());
-    // Fixed configured split; unused attraction budget goes to the available task.
-    const bool searching = !search_views.empty();
-    const bool herding = !current_push_objectives.empty();
-    search_weight_ = searching ? (herding ? config_.search_attraction_percent/100.0 : 1.0) : 0.0;
-    herd_weight_ = herding ? (searching ? config_.cow_attraction_percent/100.0 : 1.0) : 0.0;
-    double search_sum = 0, herd_sum = 0;
-    for (const auto& view : search_views) {search_sum += view.score;}
-    for (const auto& objective : current_push_objectives) {
-      double priority = config_.max_near_goal_objective_potential > 0 ?
-        1-objective.boundary_potential/config_.max_near_goal_objective_potential : 1;
-      herd_sum += (0.1+0.9*priority)/(1+cv::norm(objective.global_point-grid_center)/search_far_);
+        const int i=flight_grid_->index(view.position);
+        return i<0 || blocked(view.position) || !std::isfinite(costs[i]) || retired(view.position) ||
+          !coverage_->patch_remaining(view.look_at,search_near_,search_far_,search_fov_);
+      }),latest_search_views_.end());
+    std::vector<grid_visualizer_pkg::SearchPoint> eligible_cows;
+    for(auto cow:cow_locations) {
+      if(is_inside_global_map(cow.x,cow.y) && std::hypot(cow.x-config_.goal_position.x,
+          cow.y-config_.goal_position.y)>effective_goal_radius) {eligible_cows.push_back(cow);}
     }
     std::vector<PushObjective> active_push_objectives;
-    for (auto objective : current_push_objectives) {
-      double priority = config_.max_near_goal_objective_potential > 0 ?
-        1-objective.boundary_potential/config_.max_near_goal_objective_potential : 1;
-      double score = (0.1+0.9*priority)/(1+cv::norm(objective.global_point-grid_center)/search_far_);
-      objective.strength = herd_sum > 0 ? herd_weight_*score/herd_sum : 0;
-      active_push_objectives.push_back(objective);
-    }
-    latest_search_views_ = search_views;
-    publish_search_state();
-    for (const auto& view : search_views) {
+    std::vector<grid_visualizer_pkg::NavigationTarget> candidates;
+    auto add_candidate=[&](PushObjective objective,grid_visualizer_pkg::NavigationTarget t) {
+      const int index=flight_grid_->index(t.position);
+      if(index<0 || blocked(t.position) || !std::isfinite(costs[index])) {return;}
+      t.travel=costs[index]/config_.cell_size;
+      t.peers=grid_visualizer_pkg::peer_cost(t.position,peers,config_.cell_size,config_.search_selection);
+      t.wall=t.search ? config_.search_selection.wall_weight*std::min(
+        flight_grid_->border_depth(t.position)/config_.cell_size,config_.search_selection.wall_cap_cells) : 0;
+      grid_visualizer_pkg::score_target(t,(t.search ? config_.search_attraction_percent :
+        config_.cow_attraction_percent)/100.0,objective.cow_goal_distance-effective_goal_radius,
+        eligible_cows,config_.target_selection);
+      if(t.score<=0) {return;}
+      objective.strength=1;
+      active_push_objectives.push_back(objective);candidates.push_back(t);
+    };
+    for(const auto& view:latest_search_views_) {
+      if(retired(view.position) || !coverage_->patch_remaining(view.look_at,search_near_,search_far_,search_fov_)) {continue;}
       PushObjective objective;
-      objective.global_point = cv::Point2f(view.position.x, view.position.y);
-      objective.strength = search_sum > 0 ? search_weight_*view.score/search_sum : 0;
-      objective.is_search = true;
-      objective.look_at = cv::Point2f(view.look_at.x, view.look_at.y);
-      active_push_objectives.push_back(objective);
+      objective.global_point={static_cast<float>(view.position.x),static_cast<float>(view.position.y)};
+      objective.is_search=true;objective.look_at={static_cast<float>(view.look_at.x),static_cast<float>(view.look_at.y)};
+      grid_visualizer_pkg::NavigationTarget t;
+      t.search=true;t.position=view.position;t.identity=view.look_at;t.look_at=view.look_at;
+      t.patch=coverage_->index(view.look_at);add_candidate(objective,t);
     }
-    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
-      "coverage=%.1f%% search=%.2f herd=%.2f objectives=%zu/%zu",
-      100*coverage_->fraction(), search_weight_, herd_weight_, search_views.size(), current_push_objectives.size());
-
-    // Project each global destination into the current local window without
-    // modifying the cow map or the real global push destination. This temporary
-    // edge objective is regenerated when the drone searches somewhere else.
-    std::vector<grid_visualizer_pkg::RecoveryTarget> recovery_targets;
-    for (const auto& push_objective : active_push_objectives) {
-      // A disabled attraction group must not seed recovery or a phantom objective.
-      if(push_objective.strength<=0) {continue;}
+    std::sort(current_push_objectives.begin(),current_push_objectives.end(),[](const auto& a,const auto& b) {
+      return std::tie(a.cow_identity.x,a.cow_identity.y)<std::tie(b.cow_identity.x,b.cow_identity.y);
+    });
+    for(const auto& objective:current_push_objectives) {
+      grid_visualizer_pkg::NavigationTarget t;
+      t.position={objective.global_point.x,objective.global_point.y};
+      t.identity={objective.cow_identity.x,objective.cow_identity.y};add_candidate(objective,t);
+    }
+    const auto local_frame=recovery_grid(is_fixed,grid_center);
+    const auto local_costs=grid_visualizer_pkg::recovery_distances(local_frame,
+      {{local_frame.index({grid_center.x,grid_center.y}),0}});
+    auto place_objective=[&](const PushObjective& push_objective) -> std::optional<std::pair<int,int>> {
       cv::Point2f clipped_push_point;
       if (!clip_target_to_valid_region(
           grid_center,
           push_objective.global_point,
           clipped_push_point))
       {
-        continue;
+        return std::nullopt;
       }
 
       // A clipped intermediate waypoint is navigation, not a claimed observation.
@@ -1392,7 +1297,7 @@ private:
       if (push_objective.is_search && is_final_view &&
         coverage_->gain({clipped_push_point.x, clipped_push_point.y},
           std::atan2(push_objective.look_at.y-clipped_push_point.y, push_objective.look_at.x-clipped_push_point.x),
-          search_near_, search_far_, search_fov_) == 0) {continue;}
+          search_near_, search_far_, search_fov_) == 0) {return std::nullopt;}
       int desired_row = -1;
       int desired_col = -1;
       if (!global_to_grid(
@@ -1402,7 +1307,7 @@ private:
           desired_row,
           desired_col))
       {
-        continue;
+        return std::nullopt;
       }
       desired_row = std::clamp(desired_row, 1, config_.grid_size - 2);
       desired_col = std::clamp(desired_col, 1, config_.grid_size - 2);
@@ -1413,7 +1318,7 @@ private:
       if (!push_objective.is_search && grid_visualizer_pkg::inside_cow_exclusion(
           {desired_cell.x, desired_cell.y}, cow_points, cow_exclusion_radius_))
       {
-        continue;
+        return std::nullopt;
       }
 
       int objective_row = -1;
@@ -1425,15 +1330,69 @@ private:
           objective_row,
           objective_col))
       {
-        continue;
+        return std::nullopt;
       }
 
       if (push_objective.is_search && is_final_view) {
         auto placed = grid_to_global(objective_row,objective_col,grid_center);
         if (coverage_->gain({placed.x,placed.y},
           std::atan2(push_objective.look_at.y-placed.y,push_objective.look_at.x-placed.x),
-          search_near_,search_far_,search_fov_) == 0) {continue;}
+          search_near_,search_far_,search_fov_) == 0) {return std::nullopt;}
       }
+      if(!std::isfinite(local_costs[objective_row*config_.grid_size+objective_col])) {return std::nullopt;}
+      return std::pair<int,int>{objective_row,objective_col};
+    };
+    // This is only a score modifier; selection and target retention remain unchanged.
+    std::optional<grid_visualizer_pkg::SearchPoint> proximity_search;
+    double reference_search_score=0;
+    for(std::size_t i=0;i<candidates.size();++i) {
+      if(candidates[i].search && candidates[i].score>reference_search_score &&
+        place_objective(active_push_objectives[i])) {
+        reference_search_score=candidates[i].score;proximity_search=candidates[i].position;
+      }
+    }
+    for(auto& candidate:candidates) {
+      if(candidate.search) {continue;}
+      const auto penalty=grid_visualizer_pkg::cow_search_penalty(
+        candidate.position,proximity_search,config_.target_selection);
+      candidate.proximity_multiplier=penalty.multiplier;
+      candidate.search_distance_m=penalty.separation_m;
+      candidate.score=candidate.original_score*penalty.multiplier;
+    }
+    display_search_target_.reset();display_cow_target_.reset();
+    for(const auto& candidate:candidates) {
+      auto& displayed=candidate.search ? display_search_target_ : display_cow_target_;
+      if(!displayed || candidate.score>displayed->score) {displayed=candidate;}
+    }
+    if(display_cow_target_) {
+      const auto& cow=*display_cow_target_;
+      const std::string separation=cow.search_distance_m ? cv::format("%.3f",*cow.search_distance_m) : "none";
+      RCLCPP_INFO_THROTTLE(get_logger(),*get_clock(),5000,
+        "cow score: original=%.6f proximity_multiplier=%.4f adjusted=%.6f search_distance_m=%s",
+        cow.original_score,cow.proximity_multiplier,cow.score,separation.c_str());
+    }
+    const auto previous_target=selected_target_;
+    selected_target_.reset();
+    search_weight_=herd_weight_=0;
+    // A feasible retained target only competes with challengers at planning cadence.
+    const double switch_margin=planning_due ? config_.target_selection.switch_margin :
+      std::numeric_limits<double>::infinity();
+    // Project each global destination into the current local window without
+    // modifying the cow map or the real global push destination. This temporary
+    // edge objective is regenerated when the drone searches somewhere else.
+    std::vector<grid_visualizer_pkg::RecoveryTarget> recovery_targets;
+    while(true) {
+      const int selected=grid_visualizer_pkg::select_target(candidates,previous_target,switch_margin,
+        config_.primary_objective_association_radius);
+      if(selected<0) {break;}
+      const auto candidate=candidates[selected];
+      const auto push_objective=active_push_objectives[selected];
+      candidates[selected].score=0; // Placement failure tries the next feasible candidate.
+      // A disabled attraction group must not seed recovery or a phantom objective.
+      if(push_objective.strength<=0) {continue;}
+      const auto placement=place_objective(push_objective);
+      if(!placement) {continue;}
+      const auto [objective_row,objective_col]=*placement;
       const double budget = 32.0*std::pow(config_.cell_size/0.5, 2);
       absorption.at<double>(objective_row, objective_col) = std::min(2*budget,
         absorption.at<double>(objective_row, objective_col)+budget*push_objective.strength);
@@ -1452,8 +1411,29 @@ private:
       target.strength=push_objective.strength;
       target.source_cost=config_.objective_priority_fallback_bias*(1-std::min(1.0,target.strength));
       recovery_targets.push_back(target);
+      selected_target_=candidate;
+      (candidate.search ? display_search_target_ : display_cow_target_)=candidate;
+      search_weight_=candidate.search ? 1 : 0;herd_weight_=candidate.search ? 0 : 1;
+      break;
     }
 
+    const bool changed=previous_target.has_value()!=selected_target_.has_value() ||
+      (previous_target && selected_target_ && !grid_visualizer_pkg::same_target(
+        *previous_target,*selected_target_,config_.primary_objective_association_radius));
+    if(changed) {
+      distance_recovery_.reset();stall_recovery_.reset();
+      if(selected_target_) {
+        const auto& t=*selected_target_;
+        RCLCPP_INFO(get_logger(),"target switched: %s (%.2f,%.2f) score=%.6f travel=%.2f peers=%.2f wall=%.2f goal=%.2f group=%.2f reason=%s",
+          t.search ? "Search" : "Cow",t.position.x,t.position.y,t.score,t.travel,t.peers,t.wall,t.goal,t.group,
+          previous_target ? "challenger or previous target invalid" : "target available");
+      } else {RCLCPP_INFO(get_logger(),"target cleared: no feasible candidate");}
+    }
+    RCLCPP_INFO_THROTTLE(get_logger(),*get_clock(),5000,
+      "coverage=%.1f%% search=%.2f herd=%.2f objectives=%d/%zu active=%zu",
+      100*coverage_->fraction(),search_weight_,herd_weight_,
+      selected_target_ && selected_target_->search ? 1 : 0,current_push_objectives.size(),recovery_targets.size());
+    publish_search_state();
     const bool has_push_objective =
       has_own_observation_ && cv::countNonZero(objective_mask) > 0;
 
@@ -1680,8 +1660,6 @@ private:
     // Commit this cycle only: never continue toward obsolete search/cow targets.
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      has_primary_push_objective_ = has_current_primary_push_objective;
-      if (has_current_primary_push_objective) {latest_primary_push_objective_ = current_primary_push_objective;}
       latest_effective_goal_radius_ = effective_goal_radius;
       latest_recovery_targets_ = std::move(recovery_targets);
       latest_vector_grid_ = vector_grid;
@@ -1706,31 +1684,46 @@ private:
   // Versioned telemetry of this node's real observation memory and selected
   // global search viewpoint. Full states let late recorders recover exactly;
   // publishing only changed states avoids sending the grid on every timer tick.
+  std::string search_goal_json(const std::optional<grid_visualizer_pkg::NavigationTarget>& target) const
+  {
+    if(stopped_ || !target) {return "null";}
+    const auto& view=*target;
+    const int id=coverage_->index(view.look_at);
+    if(id<0) {return "null";}
+    const int step=coverage_->patch_step(search_near_,search_far_,search_fov_);
+    const int row=(id/coverage_->cols()/step)*step,col=(id%coverage_->cols()/step)*step;
+    const double x0=global_map_min_x_+col*config_.cell_size,y0=global_map_min_y_+row*config_.cell_size;
+    const double x1=std::min(global_map_max_x_,x0+step*config_.cell_size);
+    const double y1=std::min(global_map_max_y_,y0+step*config_.cell_size);
+    std::ostringstream out;out<<std::setprecision(17);
+    out<<"{\"viewpoint\":["<<view.position.x<<","<<view.position.y
+       <<"],\"patch_center\":["<<view.look_at.x<<","<<view.look_at.y
+       <<"],\"strength\":"<<(selected_target_ && selected_target_->search ? 1 : 0)
+       <<",\"score\":"<<view.score<<",\"patch\":[["<<x0<<","<<y0<<"],["<<x1<<","<<y0
+       <<"],["<<x1<<","<<y1<<"],["<<x0<<","<<y1<<"]]}";
+    return out.str();
+  }
+
   void publish_search_state()
   {
-    if (!search_state_pub_ || !coverage_) {return;}
-    std::ostringstream goal;
-    goal << std::setprecision(17);
-    if (!stopped_ && !latest_search_views_.empty()) {
-      const auto& view = latest_search_views_.front();
-      const int id = coverage_->index(view.look_at);
-      const int step = coverage_->patch_step(search_near_, search_far_, search_fov_);
-      if (id >= 0) {
-        const int row = (id / coverage_->cols() / step) * step;
-        const int col = (id % coverage_->cols() / step) * step;
-        const double x0 = global_map_min_x_ + col * config_.cell_size;
-        const double y0 = global_map_min_y_ + row * config_.cell_size;
-        const double x1 = std::min(global_map_max_x_, x0 + step * config_.cell_size);
-        const double y1 = std::min(global_map_max_y_, y0 + step * config_.cell_size);
-        goal << "{\"viewpoint\":[" << view.position.x << "," << view.position.y
-             << "],\"patch_center\":[" << view.look_at.x << "," << view.look_at.y
-             << "],\"strength\":" << search_weight_
-             << ",\"patch\":[[" << x0 << "," << y0 << "],[" << x1 << "," << y0
-             << "],[" << x1 << "," << y1 << "],[" << x0 << "," << y1 << "]]}";
-      } else {goal << "null";}
-    } else {goal << "null";}
-    const auto goal_json = goal.str();
-    if (published_search_count_ == coverage_->count() && published_search_goal_ == goal_json) {return;}
+    if(!search_state_pub_ || !coverage_) {return;}
+    const auto goal_json=search_goal_json(selected_target_ && selected_target_->search ? selected_target_ : std::nullopt);
+    std::ostringstream navigation;navigation<<std::setprecision(17);
+    navigation<<"{\"active\":"<<(stopped_ || !selected_target_ ? "null" : selected_target_->search ? "\"search\"" : "\"cow\"")
+      <<",\"search\":"<<search_goal_json(display_search_target_)<<",\"cow\":";
+    if(!stopped_ && display_cow_target_) {
+      const auto& cow=*display_cow_target_;
+      navigation<<"{\"position\":["<<cow.position.x<<","<<cow.position.y<<"],\"cow\":["
+        <<cow.identity.x<<","<<cow.identity.y<<"],\"score\":"<<cow.score<<"}";
+    } else {navigation<<"null";}
+    if(!stopped_ && camera_focus_reason_) {
+      navigation<<",\"camera\":{\"position\":["<<camera_focus_point_.x<<","<<camera_focus_point_.y
+        <<"],\"reason\":\""<<camera_focus_reason_<<"\"}";
+    }
+    navigation<<"}";
+    const auto navigation_json=navigation.str();
+    const auto published_key=goal_json+navigation_json;
+    if(published_search_count_==coverage_->count() && published_search_goal_==published_key) {return;}
     std::ostringstream state;
     state << std::setprecision(17) << "{\"version\":1,\"frame_id\":\"map\",\"stamp_s\":"
           << now().seconds() << ",\"grid\":{\"width\":" << coverage_->cols()
@@ -1745,12 +1738,12 @@ private:
         comma = true;
       }
     }
-    state << "]},\"goal\":" << goal_json << "}";
+    state << "]},\"goal\":" << goal_json << ",\"navigation\":" << navigation_json << "}";
     std_msgs::msg::String message;
     message.data = state.str();
     search_state_pub_->publish(message);
     published_search_count_ = coverage_->count();
-    published_search_goal_ = goal_json;
+    published_search_goal_ = published_key;
   }
 
   void sync_visualization_parameters()
@@ -1830,8 +1823,8 @@ private:
     const cv::Scalar own_drone_color(210, 80, 20);
     const cv::Scalar peer_drone_color(180, 50, 160);
     const cv::Scalar goal_color(0, 150, 190);
-    if (!latest_search_views_.empty()) {
-      const auto& view=latest_search_views_.front();
+    if (!stopped_ && selected_target_ && selected_target_->search) {
+      const grid_visualizer_pkg::SearchView view{selected_target_->position,selected_target_->look_at,selected_target_->score};
       const int step=coverage_->patch_step(search_near_,search_far_,search_fov_);
       const int id=coverage_->index(view.look_at);
       if(id>=0) {
@@ -1843,6 +1836,15 @@ private:
         cv::circle(image,pixel(view.position.x,view.position.y),3,cv::Scalar(255,120,0),cv::FILLED);
       }
     }
+    if(!stopped_) {for(const auto& target:{display_search_target_,display_cow_target_}) {
+      if(!target) {continue;}
+      const auto& t=*target;
+      const bool active=selected_target_ && selected_target_->search==t.search;
+      const auto marker=pixel(t.position.x,t.position.y);
+      const cv::Scalar color=t.search ? cv::Scalar(220,110,0) : cv::Scalar(0,150,40);
+      cv::drawMarker(image,marker,color,t.search ? cv::MARKER_DIAMOND : cv::MARKER_CROSS,12,active ? 3 : 1);
+      label(cv::format("%s%s %.4f",t.search ? "SEARCH" : "COW PUSH",active ? " ACTIVE" : "",t.score),marker,color);
+    }}
     // These are detector/tracker positions, not Gazebo ground-truth cows.
     geometry_msgs::msg::PoseArray::SharedPtr detected_cows;
     geometry_msgs::msg::Pose::SharedPtr own_drone;
@@ -1957,6 +1959,33 @@ private:
       cv::putText(image, label, origin, cv::FONT_HERSHEY_SIMPLEX,
         font_scale, cv::Scalar(0, 0, 210), 1, cv::LINE_AA);
     }
+  }
+
+  void draw_candidate_goals(cv::Mat& image,const cv::Point2f& center)
+  {
+    if(stopped_) {return;}
+    for(const auto& target:{display_search_target_,display_cow_target_}) {
+      if(!target) {continue;}
+      const auto& t=*target;
+      cv::Point2f clipped;
+      if(!clip_target_to_valid_region(center,{static_cast<float>(t.position.x),static_cast<float>(t.position.y)},clipped)) {continue;}
+      const int x=cvRound((clipped.x-center.x+config_.map_half_width)/(2*config_.map_half_width)*(image.cols-1));
+      const int y=cvRound((config_.map_half_width-clipped.y+center.y)/(2*config_.map_half_width)*(image.rows-1));
+      const bool active=selected_target_ && selected_target_->search==t.search;
+      const cv::Scalar color=t.search ? cv::Scalar(220,110,0) : cv::Scalar(0,150,40);
+      cv::drawMarker(image,{x,y},color,t.search ? cv::MARKER_DIAMOND : cv::MARKER_CROSS,16,active ? 3 : 1);
+      cv::putText(image,cv::format("%s%s",t.search ? "SEARCH" : "COW PUSH",active ? " ACTIVE" : ""),
+        {std::clamp(x+8,2,std::max(2,image.cols-160)),std::clamp(y-10,14,image.rows-5)},
+        cv::FONT_HERSHEY_SIMPLEX,.4,color,1,cv::LINE_AA);
+    }
+  }
+
+  void draw_active_target(cv::Mat& image) const
+  {
+    if(!selected_target_ || stopped_) {return;}
+    const auto& t=*selected_target_;
+    cv::putText(image,cv::format("Target: %s score %.4f",t.search ? "Search" : "Cow",t.score),
+      cv::Point(8,image.rows-30),cv::FONT_HERSHEY_SIMPLEX,.45,cv::Scalar(180,70,0),1,cv::LINE_AA);
   }
 
   void draw_final_goal(
@@ -2119,6 +2148,8 @@ private:
       cv::INTER_NEAREST);
 
     draw_final_goal(enlarged_img, grid_center);
+    draw_active_target(enlarged_img);
+    draw_candidate_goals(enlarged_img,grid_center);
     draw_off_map_cows(enlarged_img, grid_center);
 
     // config_.grid_size is even, so draw the drone at the exact geometric center
@@ -2209,6 +2240,8 @@ private:
     }
 
     draw_final_goal(vector_img, grid_center);
+    draw_active_target(vector_img);
+    draw_candidate_goals(vector_img,grid_center);
     draw_off_map_cows(vector_img, grid_center);
 
     cv::circle(
@@ -2310,6 +2343,7 @@ private:
       if(std::abs(grid_visualizer_pkg::angle_difference(desired,yaw))>0.15) {
         geometry_msgs::msg::Pose focus=*drone_pose;
         focus.position.x+=10*startup_direction_.x;focus.position.y+=10*startup_direction_.y;
+        camera_focus_point_={focus.position.x,focus.position.y};camera_focus_reason_="startup_separation";
         focusin_pub_->publish(focus);goto_pub_->publish(*drone_pose);return;
       }
       startup_heading_pending_=false;
@@ -2371,8 +2405,8 @@ private:
     }
 
     cv::Point2f movement(0,0);
-    const double bounded_x=std::clamp(drone_x,global_map_min_x_,global_map_max_x_);
-    const double bounded_y=std::clamp(drone_y,global_map_min_y_,global_map_max_y_);
+    const double bounded_x=std::clamp(drone_x,flight_min_x_,flight_max_x_);
+    const double bounded_y=std::clamp(drone_y,flight_min_y_,flight_max_y_);
     const cv::Point2f boundary_recovery(bounded_x-drone_x,bounded_y-drone_y);
     const double boundary_distance=cv::norm(boundary_recovery);
     if(boundary_distance>1e-6 && !has_no_objectives) {
@@ -2395,8 +2429,8 @@ private:
     if(boundary_distance<=1e-6 && !grid_visualizer_pkg::recovery_segment_free(frame,position,
         {drone_x+movement.x,drone_y+movement.y})) {movement={0,0};}
     geometry_msgs::msg::Pose goto_msg=*drone_pose;
-    goto_msg.position.x=std::clamp(drone_x+movement.x,global_map_min_x_,global_map_max_x_);
-    goto_msg.position.y=std::clamp(drone_y+movement.y,global_map_min_y_,global_map_max_y_);
+    goto_msg.position.x=std::clamp(drone_x+movement.x,flight_min_x_,flight_max_x_);
+    goto_msg.position.y=std::clamp(drone_y+movement.y,flight_min_y_,flight_max_y_);
     // Never let the final boundary clamp turn a hold into an unbounded jump.
     if(boundary_distance>1e-6) {
       goto_msg.position.x=drone_x+movement.x;goto_msg.position.y=drone_y+movement.y;
@@ -2405,9 +2439,8 @@ private:
     commanded_movement_={static_cast<float>(goto_msg.position.x-drone_x),static_cast<float>(goto_msg.position.y-drone_y)};
     goto_pub_->publish(goto_msg);
 
-    // Camera priority is independent of navigation's 60/40 attraction split.
-    // Compare the actual search attraction with the eligible local cow center.
-    // Search attention looks at the patch, not the navigation viewpoint.
+    // Attention follows the selected task: its cow or its observation patch.
+    // The inactive category remains visible on maps without controlling yaw.
     double center_x=0,center_y=0;
     std::size_t local_cows=0;
     if(cows) {for(const auto& cow:cows->poses) {
@@ -2420,18 +2453,17 @@ private:
       center_x+=x;center_y+=y;++local_cows;
     }}
     geometry_msgs::msg::Pose focus=*drone_pose;
-    const bool search_closer=!latest_search_views_.empty() &&
-      (local_cows==0 || std::hypot(latest_search_views_.front().position.x-drone_x,
-          latest_search_views_.front().position.y-drone_y)<
-        std::hypot(center_x/local_cows-drone_x,center_y/local_cows-drone_y));
-    if(search_closer) {
-      focus.position.x=latest_search_views_.front().look_at.x;
-      focus.position.y=latest_search_views_.front().look_at.y;
+    const auto task_focus=grid_visualizer_pkg::task_camera_focus(selected_target_);
+    if(task_focus) {
+      focus.position.x=task_focus->x;focus.position.y=task_focus->y;
+      camera_focus_reason_=selected_target_->search ? "active_search" : "active_cow";
     } else if(local_cows>0) {
+      camera_focus_reason_="local_cows";
       focus.position.x=center_x/local_cows;
       focus.position.y=center_y/local_cows;
     } else {
-      // Preserve heading when neither a local cow nor a search patch exists.
+      camera_focus_reason_="heading";
+      // Preserve heading when there is no task or eligible local cow.
       const double yaw=std::atan2(2*(drone_pose->orientation.w*drone_pose->orientation.z+
         drone_pose->orientation.x*drone_pose->orientation.y),
         1-2*(drone_pose->orientation.y*drone_pose->orientation.y+
@@ -2439,6 +2471,14 @@ private:
       focus.position.x=drone_x+10*std::cos(yaw);
       focus.position.y=drone_y+10*std::sin(yaw);
     }
+    camera_focus_point_={focus.position.x,focus.position.y};
+    RCLCPP_INFO_THROTTLE(get_logger(),*get_clock(),5000,
+      "camera focus: reason=%s subject=(%.2f,%.2f) heading=%.1f desired=%.1f",
+      camera_focus_reason_,focus.position.x,focus.position.y,
+      180/std::acos(-1.0)*std::atan2(2*(drone_pose->orientation.w*drone_pose->orientation.z+
+        drone_pose->orientation.x*drone_pose->orientation.y),1-2*(drone_pose->orientation.y*drone_pose->orientation.y+
+        drone_pose->orientation.z*drone_pose->orientation.z)),
+      180/std::acos(-1.0)*std::atan2(focus.position.y-drone_y,focus.position.x-drone_x));
     focusin_pub_->publish(focus);
   }
 
@@ -2457,7 +2497,15 @@ private:
   GridConfig config_;
   std::unique_ptr<grid_visualizer_pkg::GoalQuietZone> goal_quiet_zone_;
   std::unique_ptr<grid_visualizer_pkg::SearchCoverage> coverage_;
+  std::unique_ptr<grid_visualizer_pkg::MapRaster> flight_grid_;
   std::vector<grid_visualizer_pkg::SearchView> latest_search_views_;
+  std::optional<grid_visualizer_pkg::NavigationTarget> selected_target_;
+  std::optional<grid_visualizer_pkg::NavigationTarget> display_search_target_,display_cow_target_;
+  grid_visualizer_pkg::SearchPoint camera_focus_point_{0,0};
+  const char* camera_focus_reason_{nullptr};
+  std::vector<double> cached_travel_costs_;
+  std::vector<grid_visualizer_pkg::SearchPoint> travel_peers_,travel_cows_;
+  int travel_start_cell_{-1};
   std::vector<std::pair<grid_visualizer_pkg::SearchPoint,double>> failed_views_;
   std::map<int,int> failed_observations_;
   std::size_t last_observation_gain_{0};
@@ -2490,6 +2538,7 @@ private:
   double global_map_max_x_{0.0};
   double global_map_min_y_{0.0};
   double global_map_max_y_{0.0};
+  double flight_min_x_{0.0}, flight_max_x_{0.0}, flight_min_y_{0.0}, flight_max_y_{0.0};
   double cow_exclusion_radius_{0.0};
   double push_point_margin_{0.0};
   std::string drone_namespace_prefix_;
@@ -2497,8 +2546,6 @@ private:
   cv::Point2f global_map_center_{0.0f, 0.0f};
   cv::Point2f latest_grid_center_{0.0f, 0.0f};
   cv::Point2f latest_grid_offset_{0.0f, 0.0f};
-  cv::Point2f latest_primary_push_objective_{0.0f, 0.0f};
-  bool has_primary_push_objective_{false};
   std::string drone_namespace_;
   std::string grid_name_;
   std::string occupancy_window_name_;

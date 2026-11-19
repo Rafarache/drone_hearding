@@ -13,6 +13,7 @@ fi
 if [[ "$lab_mode" != serve && "$lab_mode" != setup && "$lab_mode" != run ]]; then
   echo "Unknown mode: $lab_mode" >&2; exit 2
 fi
+python3 "$lab_repo_dir/scripts/lab_display.py" "$lab_workspace" || true
 if [[ "$lab_mode" == serve ]] && python3 - "${SIM_TEST_PORT:-8765}" <<'PYHEALTH'
 import json, sys, urllib.request
 try:

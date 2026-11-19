@@ -46,6 +46,10 @@ target_link_libraries(grid_visualizer_node
 
 if(BUILD_TESTING)
   enable_testing()
+  add_executable(test_target_selection test/test_target_selection.cpp)
+  target_compile_features(test_target_selection PUBLIC cxx_std_17)
+  target_include_directories(test_target_selection PRIVATE include)
+  add_test(NAME test_target_selection COMMAND test_target_selection)
   add_executable(test_distance_recovery test/test_distance_recovery.cpp)
   target_compile_features(test_distance_recovery PUBLIC cxx_std_17)
   target_include_directories(test_distance_recovery PRIVATE include)
@@ -64,6 +68,7 @@ if(BUILD_TESTING)
   add_test(NAME test_search_coverage COMMAND test_search_coverage)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # These standalone regression tests use assert(), including Release builds.
+    target_compile_options(test_target_selection PRIVATE -UNDEBUG)
     target_compile_options(test_distance_recovery PRIVATE -UNDEBUG)
     target_compile_options(test_stall_recovery PRIVATE -UNDEBUG)
     target_compile_options(test_goal_quiet_zone PRIVATE -UNDEBUG)

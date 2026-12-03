@@ -168,6 +168,7 @@ export type Run = {
   batch_id: string;
   batch_name: string;
   scenario: Scenario;
+  scenario_id?: string | null;
   entities: { name: string; kind: string; index: number }[];
   status: string;
   repetition: number;

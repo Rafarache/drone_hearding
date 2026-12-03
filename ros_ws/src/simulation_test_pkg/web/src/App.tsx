@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   Check,
   ChevronRight,
   Clock3,
@@ -55,6 +56,7 @@ import { searchAtTime } from "./replay";
 import { usePollingResource } from "./usePollingResource";
 import { ViewSettings, LiveControls } from "./LiveControls";
 import { BuildControls } from "./BuildControls";
+import { StatisticsPage } from "./StatisticsPage";
 const empty: Trajectory = { frames: [], detections: [] };
 const statusText = (status: string) =>
   ({
@@ -1409,8 +1411,15 @@ function Compare({ runs, onClose }: { runs: Run[]; onClose: () => void }) {
     </Modal>
   );
 }
+const pages = ["runs", "scenarios", "queue", "statistics"] as const;
+type Page = (typeof pages)[number];
+
+function pageFromLocation(): Page {
+  return pages.find((page) => window.location.hash === `#${page}`) ?? "runs";
+}
+
 export default function App() {
-  const [page, setPage] = useState("runs"),
+  const [page, setCurrentPage] = useState(pageFromLocation),
     [runs, setRuns] = useState<Run[]>([]),
     [scenarios, setScenarios] = useState<SavedScenario[]>([]),
     [batches, setBatches] = useState<Batch[]>([]),
@@ -1427,6 +1436,19 @@ export default function App() {
     [error, setError] = useState(""),
     [connected, setConnected] = useState(false),
     [buildBlocked, setBuildBlocked] = useState(false);
+  const setPage = (page: Page) => {
+    if (page !== pageFromLocation()) {
+      const url = new URL(window.location.href);
+      url.hash = page === "runs" ? "" : page;
+      window.history.pushState(null, "", url);
+    }
+    setCurrentPage(page);
+  };
+  useEffect(() => {
+    const sync = () => setCurrentPage(pageFromLocation());
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
   const refresh = useCallback(async () => {
     try {
       const [newRuns, newScenarios, newBatches] = await Promise.all([
@@ -1548,6 +1570,13 @@ export default function App() {
             Batch queue
             <span>{runs.filter((r) => r.status === "queued").length}</span>
           </button>
+          <button
+            className={page === "statistics" ? "active" : ""}
+            onClick={() => setPage("statistics")}
+          >
+            <BarChart3 size={18} />
+            Statistics
+          </button>
         </nav>
         <div className="sidebar-card">
           <Activity size={18} />
@@ -1585,21 +1614,27 @@ export default function App() {
                 ? "Experiments"
                 : page === "scenarios"
                   ? "Scenarios"
-                  : "Batch queue"}
+                  : page === "statistics"
+                    ? "Statistics"
+                    : "Batch queue"}
             </div>
             <h1>
               {page === "runs"
                 ? "Runs & replay"
                 : page === "scenarios"
                   ? "Scenario library"
-                  : "Batch queue"}
+                  : page === "statistics"
+                    ? "Statistics"
+                    : "Batch queue"}
             </h1>
             <p>
               {page === "runs"
                 ? "Every experiment, from the first movement to the final goal."
                 : page === "scenarios"
                   ? "Define repeatable starting layouts and compare speed settings."
-                  : "Run your experiments sequentially. Each starts with a fresh world."}
+                  : page === "statistics"
+                    ? "Compare runs and builds using recorded simulation data."
+                    : "Run your experiments sequentially. Each starts with a fresh world."}
             </p>
           </div>
           <div className="header-actions">
@@ -1956,6 +1991,9 @@ export default function App() {
             </button>
           </section>
         )}
+        {page === "statistics" && (
+          <StatisticsPage runs={runs} onReplay={(id) => { setSelected(id); setPage("runs"); }} />
+        )}
         {page === "queue" && (
           <section className="batch-list">
             {batches.length ? (
@@ -2021,7 +2059,7 @@ export default function App() {
                       }}
                     />
                   </div>
-                  {batch.runs.map((run) => (
+                  {batch.runs.map((run, index) => (
                     <button
                       className="queue-row"
                       key={run.id}
@@ -2031,17 +2069,16 @@ export default function App() {
                       }}
                     >
                       <span className="queue-number">
-                        {batch.runs.indexOf(run) + 1}
+                        {index + 1}
                       </span>
-                      <div>
-                        <strong>{run.scenario.name}</strong>
+                      <div className="queue-run">
+                        <strong title={run.scenario.name}>{run.scenario.name}</strong>
                         <small>
                           Repeat {run.repetition} · {run.scenario.cows.length}{" "}
                           cows · {run.scenario.drones.length} drones
                         </small>
                       </div>
-                      <div className="spacer" />
-                      <span>
+                      <span className="queue-duration">
                         {clock(run.simulation_duration_s)} /{" "}
                         {clock(run.scenario.duration_s)}
                       </span>

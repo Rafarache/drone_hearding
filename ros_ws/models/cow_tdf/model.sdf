@@ -26,11 +26,6 @@
         <geometry>
           <mesh><uri>model://cow_tdf/meshes/cow.dae</uri></mesh>
         </geometry>
-        <material>
-          <ambient>0.2 0.2 0.2 1</ambient>
-          <diffuse>0.2 0.2 0.2 1</diffuse>
-          <specular>0.0 0.0 0.0 1</specular>
-        </material>
       </visual>
     </link>
   </model>

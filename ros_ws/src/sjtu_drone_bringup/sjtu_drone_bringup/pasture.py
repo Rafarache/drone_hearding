@@ -6,9 +6,11 @@ import time
 import xml.etree.ElementTree as ET
 
 
-FENCE_THICKNESS_M = 0.24
-FENCE_HEIGHT_M = 1.5
-PANEL_LENGTH_M = 4.0
+# Keep the original 4.0 x 0.24 x 1.5 panel proportions at a height that
+# clears the drone's roughly 0.9 m cruise altitude.
+FENCE_HEIGHT_M = 0.60
+PANEL_LENGTH_M = FENCE_HEIGHT_M * (4.0 / 1.5)
+FENCE_THICKNESS_M = FENCE_HEIGHT_M * (0.24 / 1.5)
 DRONE_PADDING_M = 4.0
 
 

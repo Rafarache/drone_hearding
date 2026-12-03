@@ -28,7 +28,8 @@ resolution this uses 6,400 global coverage cells, down from 40,000. Defaults are
 observation footprint inside a camera sector with a 2–10 m range and 2.09 rad
 horizontal field of view.
 
-Each simulation launch places the wooden fence on the configured field edges.
+Each simulation launch places a 0.60 m tall wooden fence on the configured
+field edges, low enough for drones to cross at their normal flight height.
 Cow controllers steer away from it, and cows must start with enough room to turn
 inside it. Drones can fly 4 m beyond the fence on each side. For example, a
 20 m × 20 m field from 0 to 20 on both axes allows flight from −4 to 24 on

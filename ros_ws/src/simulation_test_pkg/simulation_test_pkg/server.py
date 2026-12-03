@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .configuration import defaults
 from .metrics import summarize
+from .statistics import archived_build, run_statistics
 from .models import BatchSpec, Scenario, Visualizations, DeleteRuns
 from .storage import Store, database, trajectory, atomic_json, identifier, utcnow
 from .supervisor import Supervisor, submit_batch
@@ -239,6 +240,18 @@ def create_app(data_dir='/ros2_ws/test_results', web_dir=None, manage_worker=Tru
         run = get_run(run_id)
         return run.get('summary') or summarize(store.run_dir(run_id) / 'trajectory.sqlite3',
                                                run['scenario'], [e['name'] for e in run['entities']])
+
+    @app.get('/api/statistics/builds')
+    def statistic_builds():
+        return {run['id']: archived_build(store.run_dir(run['id']) / 'manifest.json', run['id'])
+                for run in store.runs() if run['status'] not in {'queued', 'starting', 'running'}}
+
+    @app.get('/api/runs/{run_id}/statistics')
+    def statistics(run_id: str):
+        run = get_run(run_id)
+        if run['status'] in {'queued', 'starting', 'running'}:
+            raise HTTPException(409, 'Statistics are available after the run ends')
+        return run_statistics(store.run_dir(run_id) / 'trajectory.sqlite3', run)
 
     @app.get('/api/runs/{run_id}/configuration')
     def configuration(run_id: str):

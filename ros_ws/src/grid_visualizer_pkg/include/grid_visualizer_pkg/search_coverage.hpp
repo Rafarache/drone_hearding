@@ -113,9 +113,11 @@ public:
   {return std::min({p.x-min_x_, max_x_-p.x, p.y-min_y_, max_y_-p.y});}
 
   std::vector<double> travel_costs(SearchPoint drone,
-    const std::function<bool(SearchPoint)>& blocked) const
+    const std::function<bool(SearchPoint)>& blocked,
+    std::vector<int>* predecessors = nullptr) const
   {
     // One global wavefront per planning update; disallow diagonal corner cutting.
+    if (predecessors) {predecessors->assign(size(), -1);}
     std::vector<uint8_t> free(size());
     for (int i=0; i<static_cast<int>(free.size()); ++i) {free[i]=!blocked(point(i));}
     int start=index(drone);
@@ -132,10 +134,28 @@ public:
       neighbors(i,[&](int j,int dr,int dc) {
         if (!free[j] || (dr && dc && (!free[i+dr*cols_] || !free[i+dc]))) {return;}
         double next=cost+cell_*(dr && dc ? 1.4142135623730951:1.0);
-        if (next<costs[j]) {costs[j]=next; queue.emplace(next,j);}
+        if (next<costs[j]) {
+          costs[j]=next;
+          if (predecessors) {(*predecessors)[j]=i;}
+          queue.emplace(next,j);
+        }
       });
     }
     return costs;
+  }
+
+  // Recover the flight cells after the start, in travel order.
+  std::vector<SearchPoint> path_to(SearchPoint destination, const std::vector<int>& predecessors) const
+  {
+    std::vector<SearchPoint> path;
+    if (predecessors.size() != size()) {return path;}
+    for (int cell = index(destination); cell >= 0 && predecessors[cell] >= 0;
+      cell = predecessors[cell])
+    {
+      path.push_back(point(cell));
+    }
+    std::reverse(path.begin(), path.end());
+    return path;
   }
 
 protected:

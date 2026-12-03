@@ -1212,7 +1212,8 @@ private:
     const int start_cell=flight_grid_->index({grid_center.x,grid_center.y});
     if(planning_due || cached_travel_costs_.empty() || start_cell!=travel_start_cell_ ||
       !same_points(peers,travel_peers_) || !same_points(cow_locations,travel_cows_)) {
-      cached_travel_costs_=flight_grid_->travel_costs({grid_center.x,grid_center.y},blocked);
+      cached_travel_costs_ = flight_grid_->travel_costs(
+        {grid_center.x, grid_center.y}, blocked, &cached_travel_predecessors_);
       travel_start_cell_=start_cell;travel_peers_=peers;travel_cows_=cow_locations;
     }
     const auto& costs=cached_travel_costs_;
@@ -1280,9 +1281,27 @@ private:
       t.identity={objective.cow_identity.x,objective.cow_identity.y};add_candidate(objective,t);
     }
     const auto local_frame=recovery_grid(is_fixed,grid_center);
-    const auto local_costs=grid_visualizer_pkg::recovery_distances(local_frame,
-      {{local_frame.index({grid_center.x,grid_center.y}),0}});
-    auto place_objective=[&](const PushObjective& push_objective) -> std::optional<std::pair<int,int>> {
+    const int local_start = local_frame.index({grid_center.x, grid_center.y});
+    const auto local_costs = grid_visualizer_pkg::recovery_distances(local_frame, {{local_start, 0}});
+    using ObjectiveCell = std::pair<int, int>;
+    auto place_along_route = [&](const cv::Point2f& target) -> std::optional<ObjectiveCell> {
+      std::optional<ObjectiveCell> waypoint;
+      const auto path = flight_grid_->path_to({target.x, target.y}, cached_travel_predecessors_);
+      for (const auto& point : path) {
+        // Only use the initial portion of the route covered by the local planner.
+        if (std::abs(point.x - grid_center.x) > config_.local_objective_half_extent ||
+          std::abs(point.y - grid_center.y) > config_.local_objective_half_extent)
+        {
+          break;
+        }
+        const int cell = local_frame.index({point.x, point.y});
+        if (cell >= 0 && cell != local_start && std::isfinite(local_costs[cell])) {
+          waypoint = ObjectiveCell{cell / local_frame.cols, cell % local_frame.cols};
+        }
+      }
+      return waypoint;
+    };
+    auto place_objective = [&](const PushObjective& push_objective) -> std::optional<ObjectiveCell> {
       cv::Point2f clipped_push_point;
       if (!clip_target_to_valid_region(
           grid_center,
@@ -1293,7 +1312,8 @@ private:
       }
 
       // A clipped intermediate waypoint is navigation, not a claimed observation.
-      const bool is_final_view = cv::norm(clipped_push_point-push_objective.global_point) < config_.cell_size;
+      const double clipping_distance = cv::norm(clipped_push_point - push_objective.global_point);
+      const bool is_final_view = clipping_distance < config_.cell_size;
       if (push_objective.is_search && is_final_view &&
         coverage_->gain({clipped_push_point.x, clipped_push_point.y},
           std::atan2(push_objective.look_at.y-clipped_push_point.y, push_objective.look_at.x-clipped_push_point.x),
@@ -1312,13 +1332,17 @@ private:
       desired_row = std::clamp(desired_row, 1, config_.grid_size - 2);
       desired_col = std::clamp(desired_col, 1, config_.grid_size - 2);
 
-      // Suppress a cow-blocked pushing waypoint rather than moving it to a
-      // different pushing position. Check the clipped/rasterized cell too.
-      const auto desired_cell = grid_to_global(desired_row, desired_col, grid_center);
-      if (!push_objective.is_search && grid_visualizer_pkg::inside_cow_exclusion(
-          {desired_cell.x, desired_cell.y}, cow_points, cow_exclusion_radius_))
-      {
-        return std::nullopt;
+      if (!push_objective.is_search) {
+        const auto desired_cell = grid_to_global(desired_row, desired_col, grid_center);
+        const bool cow_blocked = grid_visualizer_pkg::inside_cow_exclusion(
+          {desired_cell.x, desired_cell.y}, cow_points, cow_exclusion_radius_);
+        if (clipping_distance > 0 && (cow_blocked ||
+          !std::isfinite(local_costs[desired_row * local_frame.cols + desired_col])))
+        {
+          // A blocked intermediate cell can be bypassed without moving the push point.
+          return place_along_route(push_objective.global_point);
+        }
+        if (cow_blocked) {return std::nullopt;}
       }
 
       int objective_row = -1;
@@ -2504,6 +2528,7 @@ private:
   grid_visualizer_pkg::SearchPoint camera_focus_point_{0,0};
   const char* camera_focus_reason_{nullptr};
   std::vector<double> cached_travel_costs_;
+  std::vector<int> cached_travel_predecessors_;
   std::vector<grid_visualizer_pkg::SearchPoint> travel_peers_,travel_cows_;
   int travel_start_cell_{-1};
   std::vector<std::pair<grid_visualizer_pkg::SearchPoint,double>> failed_views_;

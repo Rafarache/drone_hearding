@@ -1,4 +1,4 @@
-"""Cow-blocked pushing goals are suppressed and return when the area clears."""
+"""Cow push objectives distinguish blocked destinations from blocked approaches."""
 
 from pathlib import Path
 import re
@@ -31,6 +31,7 @@ def test_cow_blocked_goals_are_omitted_and_restored(tmp_path):
     output = log.open('w')
     parameters = dict(drone_index=0, total_drones=1, global_map_center_x=0.0,
                       global_map_center_y=0.0, global_map_width=40.0, global_map_height=40.0,
+                      flight_padding_m=4.0,
                       drone_namespace_prefix='/blocked_goal_drone',
                       cow_positions_topic='/blocked_goal_cows', cow_exclusion_radius=2.0,
                       push_point_margin=2.0, goal_x=0.0, goal_y=0.0, use_sim_time=True,
@@ -52,7 +53,7 @@ def test_cow_blocked_goals_are_omitted_and_restored(tmp_path):
                                      (20.0, 20.0), (-20.0, 20.0)]]
         started = time.monotonic()
 
-        def check(snapshot, expected):
+        def check(snapshot, expected, *, drone=(6, 4), active=None):
             offset = len(log.read_text())
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline:
@@ -61,13 +62,15 @@ def test_cow_blocked_goals_are_omitted_and_restored(tmp_path):
                 stamp.clock.sec = int(seconds)
                 stamp.clock.nanosec = int((seconds - int(seconds)) * 1e9)
                 cows.publish(PoseArray(poses=[pose(*p) for p in snapshot]))
-                positions.publish(pose(6, 4))
+                positions.publish(pose(*drone))
                 observations.publish(footprint)  # Full coverage isolates cow objectives.
                 clock.publish(stamp)
                 executor.spin_once(timeout_sec=.02)
             assert process.poll() is None, log.read_text()
-            counts = re.findall(r'objectives=0/(\d+)', log.read_text()[offset:])
-            assert counts and int(counts[-1]) == expected, log.read_text()
+            counts = re.findall(r'objectives=0/(\d+) active=(\d+)', log.read_text()[offset:])
+            assert counts and int(counts[-1][0]) == expected, log.read_text()
+            if active is not None:
+                assert int(counts[-1][1]) == active, log.read_text()
 
         # A at (4,0) wants to push from (8,0). B's own pushing goal stays free.
         check([(4, 0)], 1)
@@ -78,6 +81,12 @@ def test_cow_blocked_goals_are_omitted_and_restored(tmp_path):
         # A cow between normal (3 m) and completion (5 m) still has a pushing
         # goal above. A new arrival within 3 m activates the 5 m no-push zone.
         check([(2.9, 0), (4.5, 0)], 0)
+        # Recreate the corner approach from the 2/1 timeout. The push point is
+        # outside the south fence. As the drone advances, the straight-line
+        # local waypoint enters the cow's exclusion circle, but a route remains.
+        corner_cow = [(17.09, -18.65)]
+        check(corner_cow, 1, drone=(12.04, -7.01), active=1)
+        check(corner_cow, 1, drone=(12.35, -7.50), active=1)
     finally:
         process.terminate()
         process.wait(timeout=5)
